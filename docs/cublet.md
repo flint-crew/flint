@@ -1,7 +1,20 @@
 # Cublet imaging (experimental)
 
-`flint_flow_beam_cublet_pipeline` cleans one beam island by island. It is an
-experiment, and images a single measurement set.
+`flint_flow_beam_cublet_pipeline` cleans a beam island by island. It is an
+experiment.
+
+Give it one measurement set or several, ahead of the strategy file:
+
+```bash
+flint_flow_beam_cublet_pipeline beam00.ms beam01.ms cublet.yaml wsclean.sif cluster.yaml
+```
+
+Several are imaged at once, each on its own, and their tasks share the one
+dask cluster. Nothing else is shared between them. If one fails the others
+carry on to the end, and the flow then fails.
+
+Every measurement set keeps its reordered visibilities in the `--work-dir`
+while a round runs, so the space needed grows with the number given.
 
 The reasoning behind it is in [Why cublet imaging works the way it does](cublet_design.md).
 
@@ -262,6 +275,9 @@ The island masks are kept in the `--work-dir` too, so it also has to be bound
 into the wsclean container. The default, a `cublet` folder beside the
 measurement set, already is.
 
+With several measurement sets each has a folder of its own inside the
+`--work-dir`, named for the measurement set.
+
 ## Predicting
 
 `crystalball` splits its work into chunks of rows and of components, and only
@@ -280,11 +296,14 @@ when it was last heard from, and where each running task is in its code.
 - Timestamped copies of the strategy file, and of the options the run was
   given (`beam_cublet_options-<time>.yaml` and
   `cublet_crystalball_options-<time>.yaml`), beside the measurement set.
+  Measurement sets in the same folder share one copy.
 - The component list of each island, named with a `c<cycle>r<round>i<island>`
   suffix, beside the measurement set. An island keeps its number only within a
   cycle. The FITS images of an island are deleted once it has been imaged. Give
   `--keep-island-images` to keep them, named the same way.
 - The MFS image of each cycle. Those of later cycles have a `cycle<N>` suffix.
+- With several measurement sets, the `cublet` paths below are
+  `cublet/<measurement set>`.
 - `cublet/cycle<N>/masks`, the clean masks of each island and
   `*.patches.fits`, an image of what each wsclean call covered, and
   `cublet/cycle<N>`, the joined mask of the cycle.

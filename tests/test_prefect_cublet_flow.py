@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -65,6 +66,21 @@ def test_parser_crystalball_chunks() -> None:
     )
     assert crystalball_options.row_chunks == 5000
     assert crystalball_options.model_chunks == 100
+
+
+def test_parser_several_ms() -> None:
+    """Any number of measurement sets can be given ahead of the strategy file"""
+    args = get_parser().parse_args(
+        ["a.ms", "b.ms", "strategy.yaml", "wsclean.sif", "cluster.yaml"]
+        + ["--cycles", "2"]
+    )
+    options = create_options_from_parser(
+        parser_namespace=args, options_class=BeamCubletOptions
+    )
+    assert options.ms_paths == [Path("a.ms"), Path("b.ms")]
+    assert options.strategy == Path("strategy.yaml")
+    assert options.cluster_config == Path("cluster.yaml")
+    assert options.cycles == 2
 
 
 class FakeFuture:
@@ -156,8 +172,8 @@ def fake_tasks(monkeypatch) -> dict[str, FakeTask]:
 def _options(tmp_path: Path, **kwargs) -> BeamCubletOptions:
     strategy = tmp_path / "strategy.yaml"
     strategy.write_text(STRATEGY)
+    kwargs.setdefault("ms_paths", [tmp_path / "SB1234.RACS_0000+00.beam00.ms"])
     return BeamCubletOptions(
-        ms_path=tmp_path / "SB1234.RACS_0000+00.beam00.ms",
         strategy=strategy,
         wsclean_container=tmp_path / "wsclean.sif",
         cluster_config=tmp_path / "cluster.yaml",
@@ -235,6 +251,91 @@ def test_flow_rounds(fake_tasks, tmp_path) -> None:
     assert fake_tasks["task_run_bane_and_aegean"].calls == []
     mask_call = fake_tasks["task_create_image_mask_model"].calls[0]
     assert mask_call["update_masking_options"] == {"use_mac": True}
+
+
+def test_flow_several_ms(fake_tasks, tmp_path) -> None:
+    """Measurement sets are imaged at once, each from its own data and in its own folder"""
+    ms_paths = [tmp_path / f"SB1234.RACS_0000+00.beam{beam:02d}.ms" for beam in (0, 1)]
+    # Neither first image is made until both beams ask for theirs
+    together = threading.Barrier(len(ms_paths), timeout=30)
+
+    def imager(in_ms, **kwargs) -> str:
+        if in_ms.column == "CORRECTED_DATA":
+            together.wait()
+        return "image"
+
+    fake_tasks["task_wsclean_imager"].fn = imager
+    options = _options(tmp_path, ms_paths=ms_paths, rounds=1, round_gain=0.8)
+    flow_beam_cublet_image.fn(beam_cublet_options=options)
+
+    for ms_path in ms_paths:
+        work_dir = tmp_path / "cublet" / ms_path.stem
+
+        # The MFS image, then the image of what is left
+        imager_calls = [
+            call
+            for call in fake_tasks["task_wsclean_imager"].calls
+            if call["in_ms"].path == ms_path
+        ]
+        assert [call["in_ms"].column for call in imager_calls] == [
+            "CORRECTED_DATA",
+            "CUBLET_RESIDUAL",
+        ]
+
+        island_calls = [
+            call
+            for call in fake_tasks["task_image_island"].calls
+            if call["ms"].path == ms_path
+        ]
+        assert [call["name_suffix"] for call in island_calls] == [
+            "c1r1i00001",
+            "c1r1i00002",
+        ]
+        assert island_calls[0]["temp_dir"] == work_dir / "cycle1" / "round1"
+
+        all_components = work_dir / f"{ms_path.stem}.to-c1r1-sources.txt"
+        assert _component_count(all_components) == 2
+        assert all_components in [
+            call["source_list"] for call in fake_tasks["task_restore_source_list"].calls
+        ]
+
+    # They share a folder, so the settings are only saved once
+    assert len(list(tmp_path.glob("beam_cublet_options-*.yaml"))) == 1
+
+
+def test_flow_several_ms_failure(fake_tasks, tmp_path) -> None:
+    """A beam that fails fails the flow, once the other beams are done"""
+    ms_paths = [tmp_path / f"SB1234.RACS_0000+00.beam{beam:02d}.ms" for beam in (0, 1)]
+
+    def imager(in_ms, **kwargs) -> str:
+        if in_ms.path == ms_paths[0]:
+            msg = "beam00 is broken"
+            raise RuntimeError(msg)
+        return "image"
+
+    fake_tasks["task_wsclean_imager"].fn = imager
+    with pytest.raises(RuntimeError, match="beam00 is broken"):
+        flow_beam_cublet_image.fn(
+            beam_cublet_options=_options(tmp_path, ms_paths=ms_paths, rounds=1)
+        )
+
+    (restore_call,) = fake_tasks["task_restore_source_list"].calls
+    assert restore_call["source_list"].parent == tmp_path / "cublet" / ms_paths[1].stem
+
+
+def test_flow_several_ms_bad_channels(fake_tasks, monkeypatch, tmp_path) -> None:
+    """A measurement set with too few channels for the cube stops the run before any imaging"""
+    ms_paths = [tmp_path / f"SB1234.RACS_0000+00.beam{beam:02d}.ms" for beam in (0, 1)]
+    monkeypatch.setattr(
+        cublet_flow,
+        "get_freqs_from_ms",
+        lambda ms: np.arange(8 if ms.path == ms_paths[0] else 2),
+    )
+    with pytest.raises(ValueError, match="cube_channels"):
+        flow_beam_cublet_image.fn(
+            beam_cublet_options=_options(tmp_path, ms_paths=ms_paths, cube_channels=3)
+        )
+    assert fake_tasks["task_wsclean_imager"].calls == []
 
 
 def test_flow_skips_finished_islands(fake_tasks, tmp_path) -> None:
@@ -532,7 +633,10 @@ def test_image_island(monkeypatch, tmp_path) -> None:
     )
     options = captured["update_wsclean_options"]
     assert options["temp_dir"] == island_dir
-    assert options["flint_hold_dir"] == tmp_path / "ramdisk" / "abc" / "r1i00002"
+    assert (
+        options["flint_hold_dir"]
+        == tmp_path / "ramdisk" / "abc" / f"{ms.path.stem}.r1i00002"
+    )
 
 
 def test_flow_crystalball_options(fake_tasks, tmp_path) -> None:

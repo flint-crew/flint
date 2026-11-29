@@ -1,16 +1,20 @@
-"""Experimental flow that cleans one beam island by island.
+"""Experimental flow that cleans a beam island by island.
 
 Islands are found on a wide MFS image with few channels. Each is then imaged on
 its own, in a small shifted image with many channels. Islands only meet in the
 visibilities, so between rounds the components of all islands are predicted and
 subtracted.
+
+Several measurement sets are imaged at once, each on its own.
 """
 
 from __future__ import annotations
 
 import shutil
 from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -58,8 +62,8 @@ from flint.utils import parse_environment_variables
 class BeamCubletOptions(BaseOptions):
     """Options of the beam cublet flow"""
 
-    ms_path: Path
-    """The measurement set to image"""
+    ms_paths: list[Path]
+    """The measurement sets to image. All are imaged at once, each on its own"""
     strategy: Path
     """Strategy file. The ``cubletimage`` operation is used for the MFS image and its mask, and ``cubletisland`` for the island images"""
     wsclean_container: Path
@@ -105,7 +109,7 @@ class BeamCubletOptions(BaseOptions):
     watch_cluster: bool = False
     """Log what the dask cluster is doing once a minute, to see where a stall is"""
     work_dir: Path | None = None
-    """Where island masks, component lists and reordered visibilities are kept. It has to be seen by every worker, and inside the wsclean container. Defaults to a ``cublet`` folder beside the measurement set"""
+    """Where island masks, component lists and reordered visibilities are kept. It has to be seen by every worker, and inside the wsclean container. Defaults to a ``cublet`` folder beside the measurement set. With several measurement sets each has a folder of its own inside it, named for the measurement set"""
 
 
 class IslandImage(BaseOptions):
@@ -175,7 +179,12 @@ def task_image_island(
         "flint_hold_dir"
     ) or update_wsclean_options.get("temp_dir")
     hold_dir = parse_environment_variables(variable=str(hold_dir)) if hold_dir else None
-    hold_dir = Path(hold_dir) / name_suffix if hold_dir else temp_dir / "images"
+    # Named for the measurement set too, as beams imaged at once share the suffix
+    hold_dir = (
+        Path(hold_dir) / f"{ms.path.stem}.{name_suffix}"
+        if hold_dir
+        else temp_dir / "images"
+    )
 
     if seed_dir is not None:
         link_reordered_files(seed_dir=seed_dir, target_dir=temp_dir, ms_path=ms.path)
@@ -334,12 +343,46 @@ def flow_beam_cublet_image(
     beam_cublet_options: BeamCubletOptions,
     crystalball_options: CrystalBallOptions | None = None,
 ) -> None:
-    watch = watch_dask_cluster if beam_cublet_options.watch_cluster else nullcontext
-    with watch():
-        image_beam_cublets(
-            beam_cublet_options=beam_cublet_options,
-            crystalball_options=crystalball_options or CrystalBallOptions(),
+    crystalball_options = crystalball_options or CrystalBallOptions()
+    mss = [
+        MS(path=ms_path, column=beam_cublet_options.column)
+        for ms_path in beam_cublet_options.ms_paths
+    ]
+    # Worked out now, so that a bad channel count fails before any imaging
+    channel_ranges = [
+        cube_channel_ranges(
+            num_channels=len(get_freqs_from_ms(ms=ms)),
+            cube_channels=beam_cublet_options.cube_channels,
         )
+        if beam_cublet_options.cube_channels
+        else []
+        for ms in mss
+    ]
+    for output_dir in dict.fromkeys(ms.path.parent for ms in mss):
+        save_cublet_settings(
+            output_dir=output_dir,
+            beam_cublet_options=beam_cublet_options,
+            crystalball_options=crystalball_options,
+        )
+
+    watch = watch_dask_cluster if beam_cublet_options.watch_cluster else nullcontext
+    with watch(), ThreadPoolExecutor(max_workers=len(mss)) as executor:
+        # A beam waits on its tasks between rounds, so each has a thread. Prefect
+        # finds the flow run through the context, which a new thread does not have
+        beams = [
+            executor.submit(
+                copy_context().run,
+                image_beam_cublets,
+                ms=ms,
+                channel_ranges=ms_channel_ranges,
+                beam_cublet_options=beam_cublet_options,
+                crystalball_options=crystalball_options,
+            )
+            for ms, ms_channel_ranges in zip(mss, channel_ranges, strict=True)
+        ]
+        # The other beams are left to finish before a failure is raised
+        for beam in beams:
+            beam.result()
 
 
 def save_cublet_settings(
@@ -368,28 +411,19 @@ def save_cublet_settings(
 
 
 def image_beam_cublets(
-    beam_cublet_options: BeamCubletOptions, crystalball_options: CrystalBallOptions
+    ms: MS,
+    channel_ranges: list[tuple[int, int]],
+    beam_cublet_options: BeamCubletOptions,
+    crystalball_options: CrystalBallOptions,
 ) -> None:
     """Image a beam island by island, in cycles of rounds"""
-    ms = MS(path=beam_cublet_options.ms_path, column=beam_cublet_options.column)
     logger.info(f"Cublet imaging of {ms=}")
-    # Worked out now, so that a bad channel count fails before any imaging
-    channel_ranges = (
-        cube_channel_ranges(
-            num_channels=len(get_freqs_from_ms(ms=ms)),
-            cube_channels=beam_cublet_options.cube_channels,
-        )
-        if beam_cublet_options.cube_channels
-        else []
-    )
-    save_cublet_settings(
-        output_dir=ms.path.parent,
-        beam_cublet_options=beam_cublet_options,
-        crystalball_options=crystalball_options,
-    )
 
     strategy = load_strategy_yaml(input_yaml=beam_cublet_options.strategy)
     work_dir = beam_cublet_options.work_dir or ms.path.parent / "cublet"
+    if len(beam_cublet_options.ms_paths) > 1:
+        # Round and island folders are named the same for every measurement set
+        work_dir = work_dir / ms.path.stem
     residual_columns = (
         beam_cublet_options.residual_column,
         f"{beam_cublet_options.residual_column}_ALT",
@@ -581,7 +615,7 @@ def image_beam_cublets(
                 channels_out=1,
                 join_channels=False,
                 flint_name_suffix="cubletresidualchan",
-                temp_dir=f"{channel_temp_dir}/channel{channel:04d}",
+                temp_dir=f"{channel_temp_dir}/{ms.path.stem}.channel{channel:04d}",
             )
             channel_result = task_wsclean_imager.submit(
                 in_ms=round_ms,
@@ -610,7 +644,7 @@ def setup_beam_cublet_workflow(
 ) -> None:
     dask_runner = get_dask_runner(cluster=beam_cublet_options.cluster_config)
 
-    sbid = get_sbid_from_path(path=beam_cublet_options.ms_path)
+    sbid = get_sbid_from_path(path=beam_cublet_options.ms_paths[0])
 
     flow_beam_cublet_image.with_options(
         name=f"Flint Beam Cublet Image -- {sbid}", task_runner=dask_runner
