@@ -1,15 +1,15 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version >= '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -253,9 +253,9 @@ requires-dist = [
     { name = "dp3", marker = "extra == 'dp3'", specifier = ">=6.6.0" },
     { name = "dp3", marker = "extra == 'iono'", specifier = ">=6.6.0" },
     { name = "eye-patch", specifier = ">=2.0.1,<3" },
-    { name = "fitscube", extras = ["pgzip"], marker = "extra == 'all'", specifier = ">=2.12.1" },
-    { name = "fitscube", extras = ["pgzip"], marker = "extra == 'dev'", specifier = ">=2.12.1" },
-    { name = "fitscube-rs", extras = ["compat"], specifier = ">=2.4.0" },
+    { name = "fitscube", extras = ["pgzip"], marker = "extra == 'all'", specifier = ">=2.12.2" },
+    { name = "fitscube", extras = ["pgzip"], marker = "extra == 'dev'", specifier = ">=2.12.2" },
+    { name = "fitscube-rs", extras = ["compat"], specifier = ">=2.5.0" },
     { name = "fixms", marker = "extra == 'all'", specifier = ">=0.4.0" },
     { name = "fixms", marker = "extra == 'casa'", specifier = ">=0.4.0" },
     { name = "fixms", marker = "extra == 'iono'", specifier = ">=0.4.0" },
@@ -361,10 +361,10 @@ version = "4.1.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32'",
     "python_full_version >= '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a2/4c/569eefb533ce71bc9f4f12a4a0d7f0ba27e500681dec1312d4657e849d20/astroid-4.1.1.tar.gz", hash = "sha256:445d831fe785df8c670bbb46b900b8424b82f85b4af187103f71a63a63ebed43", size = 412522, upload-time = "2026-02-23T02:36:30.315Z" }
@@ -562,10 +562,10 @@ version = "3.10.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32'",
     "python_full_version >= '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
@@ -1379,7 +1379,7 @@ wheels = [
 
 [[package]]
 name = "fitscube"
-version = "2.12.1"
+version = "2.12.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -1387,9 +1387,9 @@ dependencies = [
     { name = "radio-beam" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/ff/a13e0a2703655fb65d7eee06789476984dea25dacb32126e0cc8ce72f109/fitscube-2.12.1.tar.gz", hash = "sha256:0db8a97726277e74b3c33d9ead68dc98d72d27cc190a0b043dfdd1e679948d6c", size = 797927, upload-time = "2026-11-21T10:28:41.049Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/f7/0eaf8500f19add3af1a80906342c946e8fd49f0e05ce9d4e078cf28287f0/fitscube-2.12.2.tar.gz", hash = "sha256:e83b4cbbc630c88a7f2bcaf1a350aee5a175e7d8ebac7c4b47edbe003563f70e", size = 799687, upload-time = "2026-11-27T07:50:58.014Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/fb/3d675420800a26f41b33bac900387919d7a9dc4c84dc421f02b1d02b6e88/fitscube-2.12.1-py3-none-any.whl", hash = "sha256:a89077e06660e96a426e6a313b0e77870dcb75b15fe5cfd220608e8419091c4a", size = 44138, upload-time = "2026-11-21T10:28:39.473Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/06/71bb223b170931caefbf8645b974aee2dcb96b788ee8d6428cff738be289/fitscube-2.12.2-py3-none-any.whl", hash = "sha256:7c0835b44bdfcde03050e19068377083213f15468c94dff84eca4212eb80dc02", size = 45116, upload-time = "2026-11-27T07:50:56.815Z" },
 ]
 
 [package.optional-dependencies]
@@ -1399,16 +1399,16 @@ pgzip = [
 
 [[package]]
 name = "fitscube-rs"
-version = "2.4.0"
+version = "2.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0b/a4/045c1e88a085e8e136fc71b765fd33833e8ca8db585cbabf3f0d0d8cc16a/fitscube_rs-2.4.0.tar.gz", hash = "sha256:285036cfcd99c28c6afcb63634486f6104ec9fbc78ccb7e8885b3f8f7bbefa1d", size = 253135, upload-time = "2026-11-22T03:00:08.905Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/03/44/ffec98f1a76bb44d76db0197452da143fa40b0f5bd7ed3920bc02733f26d/fitscube_rs-2.5.0.tar.gz", hash = "sha256:b9731fadbf53b3a931365a6d16629b15906d751dab7c8bf8eae49849135f2279", size = 256245, upload-time = "2026-11-28T13:05:29.341Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/41/64/3357e4f9e584336625e066cca8595301b4f25846f5271caec2bb37b42b8f/fitscube_rs-2.4.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:9b0d7a5a64e5365c8bf915ead9bcf6c69f65d495e62003087bd9843afb06464c", size = 1328644, upload-time = "2026-11-22T03:00:04.086Z" },
-    { url = "https://files.pythonhosted.org/packages/1a/92/9f5e69c1353a803609ff5673530c20e244165a77277512e581175f917404/fitscube_rs-2.4.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:df2728ccaa4cc6804a662528039edd909bbe701911fcd29bce296508d8b91a93", size = 1429553, upload-time = "2026-11-22T03:00:05.846Z" },
-    { url = "https://files.pythonhosted.org/packages/e3/74/20292d68421664062c2a42f12a340842b0642dfe0a1563732c8ff7aab1c1/fitscube_rs-2.4.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:620904b35d41deb0b0493ec4fdeb84418ac544047489fe4846f3ef5e263074fc", size = 1509455, upload-time = "2026-11-22T03:00:07.363Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/fe/19f53223fd67e82b7b926c8120f448226c469f20b81f42382cf3b02e8319/fitscube_rs-2.5.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:ec5fc438e10f665fbaaa2e8850ed6cf9e720e6dcd7801c0fa6ead64ddf3b9481", size = 1329043, upload-time = "2026-11-28T13:05:24.938Z" },
+    { url = "https://files.pythonhosted.org/packages/70/26/46fcbc7b73427480d25bac911828e0b59294b1118b74adc9f3df5d4e801a/fitscube_rs-2.5.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:7ce948065ab9107579cc3b31e0886cb2c83dabc49d63502e020f6036f343edf6", size = 1431016, upload-time = "2026-11-28T13:05:26.587Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/61/df62fc1efed01c91c4c47ef36b14b929c422ade7446ffa20f8fbc3a8a20b/fitscube_rs-2.5.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:28ed19e826bf300cc6f0c9c8ad70b5a9d73dc7d931f21d7887c12b41a4b8146c", size = 1512574, upload-time = "2026-11-28T13:05:28.127Z" },
 ]
 
 [package.optional-dependencies]
@@ -4088,10 +4088,10 @@ version = "9.1.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32'",
     "python_full_version >= '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
@@ -4172,10 +4172,10 @@ version = "3.9.5"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'win32'",
     "python_full_version >= '3.13' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version >= '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'win32'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
@@ -4302,7 +4302,7 @@ name = "sqlalchemy"
 version = "2.0.35"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "greenlet", marker = "(python_full_version < '3.13' and platform_machine == 'AMD64') or (python_full_version < '3.13' and platform_machine == 'WIN32') or (python_full_version < '3.13' and platform_machine == 'aarch64') or (python_full_version < '3.13' and platform_machine == 'amd64') or (python_full_version < '3.13' and platform_machine == 'ppc64le') or (python_full_version < '3.13' and platform_machine == 'win32') or (python_full_version < '3.13' and platform_machine == 'x86_64')" },
+    { name = "greenlet", marker = "python_full_version < '3.13' and (platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64')" },
     { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/36/48/4f190a83525f5cefefa44f6adc9e6386c4de5218d686c27eda92eb1f5424/sqlalchemy-2.0.35.tar.gz", hash = "sha256:e11d7ea4d24f0a262bccf9a7cd6284c976c5369dac21db237cff59586045ab9f", size = 9562798, upload-time = "2024-09-16T20:30:05.964Z" }
