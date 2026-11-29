@@ -54,7 +54,7 @@ dependencies = [
     "reproject>=0.10",
     "pandas",
     "ConfigArgParse>=1.7",
-    "fitscube-rs[compat]>=2.4.0", # fitscube's Python API over the Rust implementation
+    "fitscube-rs[compat]>=2.5.0", # fitscube's Python API over the Rust implementation
     "astroquery>=0.4.8.dev0",
     "crystalball>=0.4.3",
     "jolly-roger>=0.10.1",
@@ -78,7 +78,7 @@ package = true # install package in editable mode
 dev = [
     # The Python originals of convolve-rs and fitscube-rs, for parity tests
     "RACS-tools>=5.0.0",
-    "fitscube[pgzip]>=2.12.1",
+    "fitscube[pgzip]>=2.12.2",
     "mypy",
     "isort",
     "pre-commit",
