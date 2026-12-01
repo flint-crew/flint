@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import shutil
 from argparse import ArgumentParser
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from pathlib import Path
+from threading import Lock
+from time import sleep
 from typing import Any
 
 import numpy as np
@@ -108,6 +111,8 @@ class BeamCubletOptions(BaseOptions):
     """Keep the FITS images of every island of every round. Otherwise they are deleted once the island is imaged, and only its components are kept"""
     watch_cluster: bool = False
     """Log what the dask cluster is doing once a minute, to see where a stall is"""
+    submit_pause: float = 0.0
+    """Seconds to wait after each island or channel image is submitted, with one submitted at a time across all the measurement sets. This lets the dask scheduler keep up when many are imaged at once. By default there is no wait"""
     work_dir: Path | None = None
     """Where island masks, component lists and reordered visibilities are kept. It has to be seen by every worker, and inside the wsclean container. Defaults to a ``cublet`` folder beside the measurement set. With several measurement sets each has a folder of its own inside it, named for the measurement set"""
 
@@ -365,6 +370,7 @@ def flow_beam_cublet_image(
             crystalball_options=crystalball_options,
         )
 
+    submit_lock = Lock()
     watch = watch_dask_cluster if beam_cublet_options.watch_cluster else nullcontext
     with watch(), ThreadPoolExecutor(max_workers=len(mss)) as executor:
         # A beam waits on its tasks between rounds, so each has a thread. Prefect
@@ -375,6 +381,7 @@ def flow_beam_cublet_image(
                 image_beam_cublets,
                 ms=ms,
                 channel_ranges=ms_channel_ranges,
+                submit_lock=submit_lock,
                 beam_cublet_options=beam_cublet_options,
                 crystalball_options=crystalball_options,
             )
@@ -410,9 +417,23 @@ def save_cublet_settings(
     ]
 
 
+@contextmanager
+def paced_submission(submit_lock: Lock, pause: float) -> Iterator[None]:
+    """Let one thread at a time submit its tasks, then wait, if there is a pause"""
+    if not pause:
+        yield
+        return
+    with submit_lock:
+        yield
+        # The dask scheduler shares this process with the threads that submit, and
+        # falls behind them until its connection is dropped. It catches up here
+        sleep(pause)
+
+
 def image_beam_cublets(
     ms: MS,
     channel_ranges: list[tuple[int, int]],
+    submit_lock: Lock,
     beam_cublet_options: BeamCubletOptions,
     crystalball_options: CrystalBallOptions,
 ) -> None:
@@ -521,23 +542,24 @@ def image_beam_cublets(
             for region in round_regions:
                 seed = island_results[0] if reuse and island_results else None
                 is_seed = reuse and not island_results
-                island_results.append(
-                    task_image_island.submit(
-                        ms=round_ms,
-                        region=region,
-                        wsclean_container=beam_cublet_options.wsclean_container,
-                        update_wsclean_options=island_wsclean_options,
-                        threshold=threshold,
-                        name_suffix=f"{round_tag}i{region.idx:05d}",
-                        temp_dir=round_dir
-                        if is_seed
-                        else round_dir / f"island{region.idx:05d}",
-                        save_reordered=is_seed,
-                        seed_dir=round_dir if seed else None,
-                        keep_images=beam_cublet_options.keep_island_images,
-                        wait_for=[seed] if seed else None,
+                with paced_submission(submit_lock, beam_cublet_options.submit_pause):
+                    island_results.append(
+                        task_image_island.submit(
+                            ms=round_ms,
+                            region=region,
+                            wsclean_container=beam_cublet_options.wsclean_container,
+                            update_wsclean_options=island_wsclean_options,
+                            threshold=threshold,
+                            name_suffix=f"{round_tag}i{region.idx:05d}",
+                            temp_dir=round_dir
+                            if is_seed
+                            else round_dir / f"island{region.idx:05d}",
+                            save_reordered=is_seed,
+                            seed_dir=round_dir if seed else None,
+                            keep_images=beam_cublet_options.keep_island_images,
+                            wait_for=[seed] if seed else None,
+                        )
                     )
-                )
 
             round_source_list = task_concatenate_source_lists.submit(
                 island_images=island_results,  # type: ignore[arg-type]
@@ -617,20 +639,21 @@ def image_beam_cublets(
                 flint_name_suffix="cubletresidualchan",
                 temp_dir=f"{channel_temp_dir}/{ms.path.stem}.channel{channel:04d}",
             )
-            channel_result = task_wsclean_imager.submit(
-                in_ms=round_ms,
-                update_wsclean_options=channel_wsclean_options,
-                wsclean_container=beam_cublet_options.wsclean_container,
-                channel_range=channel_range,
-            )
-            restored_channels.append(
-                task_restore_source_list.submit(
-                    wsclean_result=channel_result,
-                    source_list=source_list,
+            with paced_submission(submit_lock, beam_cublet_options.submit_pause):
+                channel_result = task_wsclean_imager.submit(
+                    in_ms=round_ms,
+                    update_wsclean_options=channel_wsclean_options,
                     wsclean_container=beam_cublet_options.wsclean_container,
-                    channel=True,
+                    channel_range=channel_range,
                 )
-            )
+                restored_channels.append(
+                    task_restore_source_list.submit(
+                        wsclean_result=channel_result,
+                        source_list=source_list,
+                        wsclean_container=beam_cublet_options.wsclean_container,
+                        channel=True,
+                    )
+                )
         task_combine_restored_channels.submit(
             restored_images=restored_channels  # type: ignore[arg-type]
         ).result()

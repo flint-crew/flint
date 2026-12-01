@@ -291,6 +291,14 @@ With `--watch-cluster` the flow logs once a minute what the dask scheduler holds
 the state of its tasks, those yet to start, what each worker is running and
 when it was last heard from, and where each running task is in its code.
 
+The dask scheduler runs inside the flow, beside the threads that submit tasks.
+With many measurement sets it can fall so far behind them, when thousands of
+islands are submitted at once, that dask drops its connection after 30 seconds
+and the flow hangs. `--submit-pause 0.03` has one island submitted at a time
+across all the measurement sets, with that many seconds between them, which
+lets the scheduler keep up. Submitting then takes about twice as long. Without
+it nothing is paced.
+
 ## Outputs
 
 - Timestamped copies of the strategy file, and of the options the run was

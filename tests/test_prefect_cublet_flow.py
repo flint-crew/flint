@@ -81,6 +81,7 @@ def test_parser_several_ms() -> None:
     assert options.strategy == Path("strategy.yaml")
     assert options.cluster_config == Path("cluster.yaml")
     assert options.cycles == 2
+    assert options.submit_pause == 0.0
 
 
 class FakeFuture:
@@ -301,6 +302,44 @@ def test_flow_several_ms(fake_tasks, tmp_path) -> None:
 
     # They share a folder, so the settings are only saved once
     assert len(list(tmp_path.glob("beam_cublet_options-*.yaml"))) == 1
+
+
+@pytest.mark.parametrize("submit_pause", [0.0, 0.03])
+def test_flow_submit_pause(fake_tasks, tmp_path, monkeypatch, submit_pause) -> None:
+    """With a pause the flow waits after every island it submits, and otherwise never"""
+    ms_paths = [tmp_path / f"SB1234.RACS_0000+00.beam{beam:02d}.ms" for beam in (0, 1)]
+    pauses: list[float] = []
+    monkeypatch.setattr(cublet_flow, "sleep", pauses.append)
+
+    options = _options(
+        tmp_path, ms_paths=ms_paths, rounds=1, round_gain=0.8, submit_pause=submit_pause
+    )
+    flow_beam_cublet_image.fn(beam_cublet_options=options)
+
+    islands = len(fake_tasks["task_image_island"].calls)
+    assert islands == 4
+    assert pauses == ([submit_pause] * islands if submit_pause else [])
+
+
+def test_paced_submission_takes_turns() -> None:
+    """Only one thread is inside a paced submission, pause included, at a time"""
+    submit_lock = threading.Lock()
+    inside: list[int] = []
+    most = 0
+
+    def submit() -> None:
+        nonlocal most
+        with cublet_flow.paced_submission(submit_lock, pause=0.01):
+            inside.append(1)
+            most = max(most, len(inside))
+            inside.pop()
+
+    threads = [threading.Thread(target=submit) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most == 1
 
 
 def test_flow_several_ms_failure(fake_tasks, tmp_path) -> None:
