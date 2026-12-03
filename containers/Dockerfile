@@ -23,6 +23,9 @@ RUN conda clean --all --yes
 # Install flint
 COPY ../ /flint
 WORKDIR /flint
-RUN uv pip install -e .[casa] --compile-bytecode --system
+RUN uv pip install -e .[casa,rmsynth,dp3,iono,extras] --compile-bytecode --system
+
+# The plain file keyring, so the CASDA password saved by casda_login is read without asking for another
+ENV PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
 
 WORKDIR /root
