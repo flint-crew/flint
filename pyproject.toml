@@ -110,8 +110,12 @@ iono = [
     "spinifex>=2.0",
     "askap-flint[casa,dp3]",
 ]
+extras = [
+    "vis-downloader>=1.3.0", # download visibilities and holography from CASDA
+    "keyrings.alt>=5.0.2", # a file keyring, so CASDA passwords can be stored in a container
+]
 all = [
-    "askap-flint[dev,casa,rmsynth,dp3,iono]",
+    "askap-flint[casa,rmsynth,dp3,iono,extras]",
 ]
 
 [project.scripts]

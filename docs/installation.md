@@ -57,6 +57,8 @@ singularity pull docker://ghcr.io/flint-crew/flint:{tag}
 
 See the [GitHub packages](https://github.com/flint-crew/flint/pkgs/container/flint) page for the list of available version tags.
 
+The image installs `flint` with its `all` optional dependencies: `casa`, `rmsynth`, `dp3`, `iono` and `extras`. `extras` adds `vis_download`, which downloads visibilities and holography from CASDA. Run `casda_login <username>` once to store your CASDA password, and later `vis_download --username <username> <sbid>` runs will not ask for it (setting `CASDA_USERNAME` works in place of `--username`). The password is stored unencrypted in `~/.local/share/python_keyring/keyring_pass.cfg`, and only you can read the file.
+
 To run pipelines from the container on a Slurm cluster, see [Running flint from its container on Slurm](container_slurm.md).
 
 ## Containers

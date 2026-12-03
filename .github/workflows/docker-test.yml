@@ -73,3 +73,9 @@ jobs:
           docker run --privileged --rm \
             ${{ env.REGISTRY }}/${{ github.repository_owner }}/flint:${{ env.TAG_SUFFIX }}-test \
             flint_wsclean --help
+
+      - name: Test extras
+        run: |
+          docker run --rm \
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/flint:${{ env.TAG_SUFFIX }}-test \
+            bash -c "vis_download --help && python -c 'import keyring; print(keyring.get_keyring())' | grep PlaintextKeyring"
