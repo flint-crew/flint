@@ -115,7 +115,7 @@ extras = [
     "keyrings.alt>=5.0.2", # a file keyring, so CASDA passwords can be stored in a container
 ]
 all = [
-    "askap-flint[dev,casa,rmsynth,dp3,iono,extras]",
+    "askap-flint[casa,rmsynth,dp3,iono,extras]",
 ]
 
 [project.scripts]

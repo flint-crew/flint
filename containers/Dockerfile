@@ -24,8 +24,7 @@ RUN conda clean --all --yes
 COPY ../ /flint
 WORKDIR /flint
 # Install the locked versions into conda's base, keeping conda's own packages
-RUN UV_PROJECT_ENVIRONMENT=/opt/conda uv sync --frozen --inexact --compile-bytecode \
-    --extra casa --extra rmsynth --extra dp3 --extra iono --extra extras
+RUN UV_PROJECT_ENVIRONMENT=/opt/conda uv sync --frozen --inexact --compile-bytecode --extra all
 
 # The plain file keyring, so the CASDA password saved by casda_login is read without asking for another
 ENV PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
