@@ -186,6 +186,16 @@ class WSCleanOptions(BaseOptions):
     """Fits each spectrum to a wavelength-squared sinusodial signal, thereby performing RM synthesis during cleaning. This option only works when imaging the Stokes Q and U polarizations."""
     rm_deconvolution: bool = False
     """Uses the RM deconvolution algorithm that performs peak finding in RM space."""
+    in_memory: bool = False
+    """Read the measurement set into memory at the start, instead of reordering it into temporary files"""
+    model_storage_manager: str | None = None
+    """Storage manager for a new model column: default, stokes-i, sisco, sisco-stokes-i or sisco-diagonal"""
+    parallel_reordering: int | None = None
+    """Number of measurement sets wsclean reorders at once (wsclean's default is 4)"""
+    save_reordered: bool = False
+    """Keep the reordered temporary files so a later run can reuse them"""
+    reuse_reordered: bool = False
+    """Use reordered files kept by an earlier run with save_reordered"""
     # Options below here are not added to wsclean command
     flint_no_log_wsclean_output: bool = False
     """If True do not log the wsclean output"""
