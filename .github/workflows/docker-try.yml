@@ -6,11 +6,13 @@
 #   gh workflow run docker-try.yml -f ref=my-branch
 #   gh workflow run docker-try.yml -f ref=001259c
 #
-# It builds containers/Dockerfile as it is at that version, runs the same checks
-# as docker-test.yml and, with "push", pushes ghcr.io/flint-crew/flint:try-<label>.
+# It builds containers/Dockerfile as it is at that version, checks that flint
+# runs in it and, with "push", pushes ghcr.io/flint-crew/flint:try-<label>.
 # The run summary lists the pull commands.
 #
-# This runs the chosen code with --privileged, so only run it on code you trust.
+# Nothing runs with --privileged, as the job's token can push any flint tag.
+# So apptainer inside the image is not checked here: docker-test.yml does that
+# for every change to containers/.
 name: Try a flint container
 
 on:
@@ -123,8 +125,7 @@ jobs:
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
         run: |
-          docker run --privileged --rm "${IMAGE}:${TAG}" apptainer run docker://hello-world:linux
-          docker run --privileged --rm "${IMAGE}:${TAG}" flint_wsclean --help
+          docker run --rm "${IMAGE}:${TAG}" flint_wsclean --help
           docker run --rm "${IMAGE}:${TAG}" bash -c \
             "vis_download --help && python -c 'import keyring; print(keyring.get_keyring())' | grep PlaintextKeyring"
 
