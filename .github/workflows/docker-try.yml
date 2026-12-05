@@ -9,10 +9,6 @@
 # It builds containers/Dockerfile as it is at that version, checks that flint
 # runs in it and, with "push", pushes ghcr.io/flint-crew/flint:try-<label>.
 # The run summary lists the pull commands.
-#
-# Nothing runs with --privileged, as the job's token can push any flint tag.
-# So apptainer inside the image is not checked here: docker-test.yml does that
-# for every change to containers/.
 name: Try a flint container
 
 on:
