@@ -18,15 +18,15 @@ on:
         description: "Version to build: a pull request number (e.g. 478), branch, tag or commit"
         required: true
         type: string
-      dockerfile:
-        description: "Dockerfile to build"
+      image:
+        description: "release (the all extra) or dev (every extra)"
         type: choice
         options:
-          - containers/Dockerfile
-          - containers/Dockerfile-dev
-        default: containers/Dockerfile
+          - release
+          - dev
+        default: release
       push:
-        description: "Push the image to ghcr.io/flint-crew/flint:try-<label>"
+        description: "Push the image to ghcr.io/flint-crew/flint:try-<label> (try-<label>-dev for dev)"
         type: boolean
         default: true
       label:
@@ -55,6 +55,7 @@ jobs:
           REPO: ${{ github.repository }}
           REF: ${{ inputs.ref }}
           LABEL: ${{ inputs.label }}
+          SUFFIX: ${{ inputs.image == 'dev' && '-dev' || '' }}
         run: |
           ref="${REF//[[:space:]]/}"
           # Up to 6 digits is a pull request; longer could be a commit
@@ -87,15 +88,25 @@ jobs:
 
           {
             echo "sha=${sha}"
-            echo "tag=try-${label}"
+            echo "tag=try-${label}${SUFFIX}"
           } >> "${GITHUB_OUTPUT}"
-          echo "Building ${what} at ${sha} as ${IMAGE}:try-${label}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Building ${what} at ${sha} as ${IMAGE}:try-${label}${SUFFIX}" >> "${GITHUB_STEP_SUMMARY}"
 
       # No saved credentials: the code checked out is not necessarily ours.
       - uses: actions/checkout@v7
         with:
           ref: ${{ steps.resolve.outputs.sha }}
           persist-credentials: false
+
+      # Versions from before the EXTRAS build argument have a Dockerfile-dev
+      - name: Pick the Dockerfile
+        id: dockerfile
+        run: |
+          if [[ "${{ inputs.image }}" == dev && -f containers/Dockerfile-dev ]]; then
+            echo "file=containers/Dockerfile-dev" >> "${GITHUB_OUTPUT}"
+          else
+            echo "file=containers/Dockerfile" >> "${GITHUB_OUTPUT}"
+          fi
 
       - uses: docker/setup-buildx-action@v4
 
@@ -105,7 +116,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ inputs.dockerfile }}
+          file: ${{ steps.dockerfile.outputs.file }}
+          build-args: EXTRAS=${{ inputs.image == 'dev' && '--all-extras' || '--extra all' }}
           load: true
           platforms: linux/amd64
           tags: ${{ env.IMAGE }}:${{ steps.resolve.outputs.tag }}
@@ -113,9 +125,9 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.resolve.outputs.sha }}
           cache-from: |
-            type=gha
-            type=gha,scope=try
-          cache-to: type=gha,scope=try,mode=max
+            type=gha,scope=try-${{ inputs.image }}
+            type=gha,scope=flint-${{ inputs.image }}
+          cache-to: type=gha,scope=try-${{ inputs.image }},mode=max
 
       - name: Test
         env:

@@ -10,6 +10,11 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+  # The base images in containers/Dockerfile
+  - package-ecosystem: "docker"
+    directory: "/containers"
+    schedule:
+      interval: "weekly"
   # Maintain dependencies for GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
