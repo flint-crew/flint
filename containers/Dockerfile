@@ -6,9 +6,9 @@ COPY --from=uv /uv /uvx /bin/
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install apptainer
+# Install apptainer, and the glib that the DP3 wheel expects from the system
 WORKDIR /tmp
-RUN apt-get update && apt-get install -y wget rsync && \
+RUN apt-get update && apt-get install -y wget rsync libglib2.0-0t64 && \
     DEBIAN_FRONTEND=noninteractive  apt-get install -y --no-install-recommends tzdata && \
     wget https://github.com/apptainer/apptainer/releases/download/v1.4.0/apptainer_1.4.0_amd64.deb && \
     apt-get install -y ./apptainer_1.4.0_amd64.deb && \
@@ -33,6 +33,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     UV_PROJECT_ENVIRONMENT=/opt/conda UV_LINK_MODE=copy \
     uv sync --frozen --inexact --compile-bytecode --no-install-project ${EXTRAS}
+# Fail the build if casacore or DP3 cannot load their libraries
+RUN python -c "import casacore, dp3"
 
 COPY . /flint
 RUN --mount=type=cache,target=/root/.cache/uv \
