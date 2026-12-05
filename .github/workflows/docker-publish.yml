@@ -59,8 +59,8 @@ jobs:
           file: containers/Dockerfile  # Builds the correct Dockerfile
           load: true
           tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/flint:${{ env.TAG_SUFFIX }}-test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=flint-release
+          cache-to: type=gha,scope=flint-release,mode=max
 
       - name: Test
         run: |
@@ -78,6 +78,6 @@ jobs:
           push: true
           tags: ${{ env.REGISTRY }}/${{ github.repository_owner }}/flint:${{ env.TAG_SUFFIX }}  # Explicitly set tag
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=flint-release
+          cache-to: type=gha,scope=flint-release,mode=max
           platforms: linux/x86_64
