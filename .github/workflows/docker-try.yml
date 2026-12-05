@@ -1,0 +1,148 @@
+# Build a flint container from any version of flint, for testing: a pull
+# request, branch, tag or commit.
+#
+# Run it from the Actions tab: Try a flint container > Run workflow. Or:
+#   gh workflow run docker-try.yml -f ref=478
+#   gh workflow run docker-try.yml -f ref=my-branch
+#   gh workflow run docker-try.yml -f ref=001259c
+#
+# It builds containers/Dockerfile as it is at that version, checks that flint
+# runs in it and, with "push", pushes ghcr.io/flint-crew/flint:try-<label>.
+# The run summary lists the pull commands.
+name: Try a flint container
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Version to build: a pull request number (e.g. 478), branch, tag or commit"
+        required: true
+        type: string
+      dockerfile:
+        description: "Dockerfile to build"
+        type: choice
+        options:
+          - containers/Dockerfile
+          - containers/Dockerfile-dev
+        default: containers/Dockerfile
+      push:
+        description: "Push the image to ghcr.io/flint-crew/flint:try-<label>"
+        type: boolean
+        default: true
+      label:
+        description: "Label for the pushed tag (try-<label>). Leave empty for pr-<number>, the branch or tag name, or the commit."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/flint
+    steps:
+      # Inputs go through the environment, not into the script text.
+      - name: Find the commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          ref="${REF//[[:space:]]/}"
+          # Up to 6 digits is a pull request; longer could be a commit
+          if [[ "${ref}" =~ ^(\#|.*/pull/)?([0-9]{1,6})$ ]]; then
+            number="${BASH_REMATCH[2]}"
+            sha=$(gh api "repos/${REPO}/pulls/${number}" --jq .head.sha) \
+              || { echo "::error::${REPO} has no pull request ${number}"; exit 1; }
+            what="pull request #${number}"
+            default_label="pr-${number}"
+          elif [[ "${ref}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+            sha=$(gh api "repos/${REPO}/commits/${ref}" --jq .sha) \
+              || { echo "::error::${ref} is not a branch, tag or commit of ${REPO}"; exit 1; }
+            what="${ref}"
+            if [[ "${ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
+              default_label="${sha:0:12}"
+            else
+              default_label="${ref//\//-}"
+            fi
+          else
+            echo "::error::${ref@Q} is not a pull request number, branch, tag or commit"
+            exit 1
+          fi
+
+          label="${LABEL//[[:space:]]/}"
+          label="${label:-${default_label}}"
+          if [[ ! "${label}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,120}$ ]]; then
+            echo "::error::${label@Q} can't be used in an image tag"
+            exit 1
+          fi
+
+          {
+            echo "sha=${sha}"
+            echo "tag=try-${label}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Building ${what} at ${sha} as ${IMAGE}:try-${label}" >> "${GITHUB_STEP_SUMMARY}"
+
+      # No saved credentials: the code checked out is not necessarily ours.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      # Tries read the shared build cache but write their own, so a try can
+      # never change what a release is built from.
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ inputs.dockerfile }}
+          load: true
+          platforms: linux/amd64
+          tags: ${{ env.IMAGE }}:${{ steps.resolve.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.resolve.outputs.sha }}
+          cache-from: |
+            type=gha
+            type=gha,scope=try
+          cache-to: type=gha,scope=try,mode=max
+
+      - name: Test
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          docker run --rm "${IMAGE}:${TAG}" flint_wsclean --help
+          docker run --rm "${IMAGE}:${TAG}" bash -c \
+            "vis_download --help && python -c 'import keyring; print(keyring.get_keyring())' | grep PlaintextKeyring"
+
+      # Logged in only now, after the chosen code has run.
+      - uses: docker/login-action@v4
+        if: inputs.push
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        if: inputs.push
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          docker push "${IMAGE}:${TAG}"
+          {
+            echo "### Pushed"
+            echo '```bash'
+            echo "apptainer pull flint.sif docker://${IMAGE}:${TAG}"
+            echo "docker pull --platform=linux/amd64 ${IMAGE}:${TAG}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
