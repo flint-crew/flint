@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from flint.dp3 import (
     DP3DDECalOptions,
     DP3GainCalOptions,
     DP3PreFlaggerOptions,
+    add_output_column,
     create_dp3_parset,
     dp3_applycal,
     dp3_ddecal,
@@ -26,6 +28,7 @@ from flint.dp3 import (
     dp3_solve_apply,
     get_parser,
     options_to_parset,
+    run_dp3,
 )
 from flint.options import MS
 
@@ -88,6 +91,7 @@ def test_create_dp3_parset():
 def test_applycal_parset(monkeypatch, tmp_path):
     parsets = []
     monkeypatch.setattr("flint.dp3.run_dp3", parsets.append)
+    monkeypatch.setattr("flint.dp3.add_output_column", lambda ms, column: ms)
     h5parm = tmp_path / "sol.h5"
     h5parm.touch()
 
@@ -111,6 +115,7 @@ def test_applycal_parset_fulljones(monkeypatch, tmp_path):
     """The soltabs a full-Jones correction reads are set on the step, which its sub-step inherits"""
     parsets = []
     monkeypatch.setattr("flint.dp3.run_dp3", parsets.append)
+    monkeypatch.setattr("flint.dp3.add_output_column", lambda ms, column: ms)
     h5parm = tmp_path / "sol.h5"
     h5parm.touch()
 
@@ -232,6 +237,38 @@ def test_dp3_solve_apply(corrupted_ms, options):
     assert ms.column == "CORRECTED_DATA"
     assert ms.h5parm is None
     assert_corrected_matches_model(ms)
+
+
+def test_add_output_column_after_renames(corrupted_ms):
+    """A renamed column keeps its data manager's name, which the next column must not reuse"""
+    for _ in range(3):
+        assert add_output_column(corrupted_ms, "CORRECTED_DATA") == corrupted_ms
+        # A second call finds the column and leaves it alone
+        add_output_column(corrupted_ms, "CORRECTED_DATA")
+
+        with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+            added = tab.getdminfo("CORRECTED_DATA")
+            data = tab.getdminfo("DATA")
+            assert added["TYPE"] == data["TYPE"]
+            assert added["NAME"] != data["NAME"]
+            tab.removecols("DATA")
+            tab.renamecol("CORRECTED_DATA", "DATA")
+
+
+def test_run_dp3_logs_output(corrupted_ms, caplog):
+    parset = create_dp3_parset(corrupted_ms, ["count"])
+
+    with caplog.at_level(logging.INFO, logger="flint"):
+        assert run_dp3(parset) == parset
+
+    assert "Finishing processing" in caplog.text
+
+
+def test_run_dp3_raises_on_failure(tmp_path):
+    parset = {"msin": str(tmp_path / "missing.ms"), "msout": ".", "steps": "[]"}
+
+    with pytest.raises(subprocess.CalledProcessError):
+        run_dp3(parset)
 
 
 def test_dp3_finds_measures_data(corrupted_ms):

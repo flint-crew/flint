@@ -89,6 +89,17 @@ def test_dp3_selfcal_ms(selfcal_ms):
     assert_corrected_matches_model(cal_ms)
 
 
+@pytest.mark.parametrize("rename_ms", [True, False])
+def test_dp3_selfcal_ms_three_rounds(selfcal_ms, rename_ms):
+    """Each round renames the last round's corrected data, and DP3 must still add the column"""
+    ms = selfcal_ms
+    for selfcal_round in (1, 2, 3):
+        ms = dp3_selfcal_ms(ms, selfcal_round=selfcal_round, rename_ms=rename_ms)
+
+    assert ms.path.name.endswith(".round3.ms")
+    assert_corrected_matches_model(ms)
+
+
 def test_dp3_selfcal_ms_options(selfcal_ms):
     """Strategy options override the solver's defaults, and gaincal can be used"""
     cal_ms = dp3_selfcal_ms(

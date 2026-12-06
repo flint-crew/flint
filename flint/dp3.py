@@ -1,12 +1,17 @@
-"""Run DP3 steps against measurement sets through DP3's Python interface"""
+"""Run DP3 steps against measurement sets with the DP3 Python package"""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from argparse import ArgumentParser
+from itertools import count
 from pathlib import Path
 from typing import Annotated, Literal, Self, TypeAlias
 
 from capn_crunch import add_options_to_parser, create_options_from_parser
+from casacore.tables import makecoldesc, table
 from pydantic import (
     Field,
     FilePath,
@@ -228,24 +233,25 @@ def create_dp3_parset(
     return parset
 
 
-def run_dp3(parset: dict[str, str]) -> None:
-    """Run a DP3 pipeline described by parset keys and values."""
+def run_dp3(parset: dict[str, str]) -> dict[str, str]:
+    """Run a DP3 pipeline described by parset keys and values, logging its output, and return the parset."""
+    logger.info(f"Running DP3 with {parset=}")
     # DP3 ships no measures data. Importing casacore first points AIPSPATH at
     # python-casacore's copy, unless one is already set.
-    import casacore  # noqa: F401
-    import dp3
-    import dp3.parameterset
+    code = "import casacore, dp3, sys; dp3.execute_from_command_line(sys.argv)"
+    command = [sys.executable, "-c", code, *(f"{k}={v}" for k, v in parset.items())]
+    # DP3's command line refuses to run unless OpenBLAS is held to one thread
+    env = os.environ | {"OPENBLAS_NUM_THREADS": "1"}
+    with subprocess.Popen(
+        command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    ) as process:
+        assert process.stdout is not None
+        for line in process.stdout:
+            logger.info(line.rstrip())
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
 
-    logger.info(f"Running DP3 with {parset=}")
-    parameter_set = dp3.parameterset.ParameterSet()
-    for key, value in parset.items():
-        parameter_set.add(key, value)
-
-    first_step = dp3.make_main_steps(parameter_set)
-    first_step.set_info(dp3.DPInfo())
-    while first_step.process(dp3.DPBuffer()):
-        pass
-    first_step.finish()
+    return parset
 
 
 def check_columns(ms: MS, *columns: str | None) -> None:
@@ -262,6 +268,25 @@ def get_model_column(ms: MS) -> str:
     check_columns(ms, ms.column, ms.model_column)
 
     return ms.model_column
+
+
+def add_output_column(ms: MS, column: str) -> MS:
+    """Add ``column`` to the measurement set, laid out like DATA, unless it is already there."""
+    with table(str(ms.path), readonly=False, ack=False) as tab:
+        if column in tab.colnames():
+            return ms
+
+        # DP3 names a new column's data manager <column>_dm, and a column renamed
+        # between self-calibration rounds keeps that name, so DP3 cannot add it again.
+        # Adding it here under an unused name avoids the clash, and DP3 writes into it.
+        used = {info["NAME"] for info in tab.getdminfo().values()}
+        dminfo = tab.getdminfo("DATA")
+        dminfo["NAME"] = next(
+            name for i in count() if (name := f"{column}_dm{i}") not in used
+        )
+        tab.addcols(makecoldesc(column, tab.getcoldesc("DATA")), dminfo)
+
+    return ms
 
 
 def dp3_flag(
@@ -363,6 +388,8 @@ def dp3_gaincal(
         "gaincal.parmdb": str(h5parm),
         "gaincal.applysolution": str(output_column is not None).lower(),
     }
+    if output_column:
+        ms = add_output_column(ms, output_column)
     run_dp3(parset)
 
     if output_column:
@@ -414,6 +441,7 @@ def dp3_applycal(
     }
     for name, soltab in zip(corrections, options.correction):
         parset[f"applycal.{name}.correction"] = soltab
+    ms = add_output_column(ms, output_column)
     run_dp3(parset)
 
     return ms.with_options(column=output_column, h5parm=None)
