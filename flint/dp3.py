@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from argparse import ArgumentParser
+from collections import deque
 from itertools import count
 from pathlib import Path
 from typing import Annotated, Literal, Self, TypeAlias
@@ -20,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from flint.exceptions import DP3Error
 from flint.logging import logger
 from flint.ms import check_column_in_ms
 from flint.options import MS, BaseOptions
@@ -246,10 +248,14 @@ def run_dp3(parset: dict[str, str]) -> dict[str, str]:
         command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as process:
         assert process.stdout is not None
+        tail: deque[str] = deque(maxlen=10)
         for line in process.stdout:
             logger.info(line.rstrip())
+            tail.append(line)
     if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, command)
+        raise DP3Error(
+            f"DP3 exited with code {process.returncode}:\n{''.join(tail).rstrip()}"
+        )
 
     return parset
 

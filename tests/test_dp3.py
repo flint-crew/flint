@@ -30,6 +30,7 @@ from flint.dp3 import (
     options_to_parset,
     run_dp3,
 )
+from flint.exceptions import DP3Error
 from flint.options import MS
 
 
@@ -267,7 +268,7 @@ def test_run_dp3_logs_output(corrupted_ms, caplog):
 def test_run_dp3_raises_on_failure(tmp_path):
     parset = {"msin": str(tmp_path / "missing.ms"), "msout": ".", "steps": "[]"}
 
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(DP3Error, match="No such MS"):
         run_dp3(parset)
 
 
