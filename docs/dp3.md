@@ -6,7 +6,7 @@
 pip install 'askap-flint[dp3]'
 ```
 
-DP3 runs from its Python package in a process of its own, so no container is needed, and its output is passed to the `flint` logger. Each task builds the DP3 settings in memory and makes a single pass over the measurement set, updating it in place.
+DP3 runs from its Python package in a process of its own, so no container is needed, and its output is passed to the `flint` logger, along with the host it ran on. DP3's progress bar is logged each time it gains ten percent. Each task builds the DP3 settings in memory and makes a single pass over the measurement set, updating it in place.
 
 ## Tasks
 

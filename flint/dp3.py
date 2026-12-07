@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from argparse import ArgumentParser
 from collections import deque
 from itertools import count
 from pathlib import Path
-from typing import Annotated, Literal, Self, TypeAlias
+from typing import IO, TYPE_CHECKING, Annotated, Literal, Self, TypeAlias
 
 from capn_crunch import add_options_to_parser, create_options_from_parser
 from casacore.tables import makecoldesc, table
@@ -25,7 +26,10 @@ from flint.exceptions import DP3Error
 from flint.logging import logger
 from flint.ms import check_column_in_ms
 from flint.options import MS, BaseOptions
-from flint.utils import get_packaged_resource_path
+from flint.utils import get_packaged_resource_path, log_job_environment
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 DDECalMode: TypeAlias = Literal[
     "scalar",
@@ -235,8 +239,28 @@ def create_dp3_parset(
     return parset
 
 
+def read_lines(stream: IO[str]) -> Iterator[str]:
+    """Yield the lines of DP3's output, with its progress bar as a separate line for each ten percent.
+
+    Each step of the bar is then logged with its own time, which is useful for tracing timing problems.
+    """
+    line = ""
+    # DP3 writes its bar, 0%....10....20, bit by bit on one line, so read by character
+    for character in iter(lambda: stream.read(1), ""):
+        if character == "\n":
+            yield line
+            line = ""
+            continue
+        line += character
+        if re.fullmatch(r"0%(\.{4}[1-9]0){1,9}", line):
+            yield line
+    if line:
+        yield line
+
+
 def run_dp3(parset: dict[str, str]) -> dict[str, str]:
     """Run a DP3 pipeline described by parset keys and values, logging its output, and return the parset."""
+    log_job_environment()
     logger.info(f"Running DP3 with {parset=}")
     code = "import dp3, sys; dp3.execute_from_command_line(sys.argv)"
     # -P keeps the working directory off the import path, where a dp3.py would shadow DP3
@@ -251,13 +275,12 @@ def run_dp3(parset: dict[str, str]) -> dict[str, str]:
     ) as process:
         assert process.stdout is not None
         tail: deque[str] = deque(maxlen=10)
-        for line in process.stdout:
-            logger.info(line.rstrip())
+        for line in read_lines(process.stdout):
+            logger.info(line)
             tail.append(line)
     if process.returncode:
-        raise DP3Error(
-            f"DP3 exited with code {process.returncode}:\n{''.join(tail).rstrip()}"
-        )
+        tail_text = "\n".join(tail)
+        raise DP3Error(f"DP3 exited with code {process.returncode}:\n{tail_text}")
 
     return parset
 

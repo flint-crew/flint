@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
+from socket import gethostname
 
 import numpy as np
 import pytest
@@ -28,6 +30,7 @@ from flint.dp3 import (
     dp3_solve_apply,
     get_parser,
     options_to_parset,
+    read_lines,
     run_dp3,
 )
 from flint.exceptions import DP3Error
@@ -266,6 +269,18 @@ def test_run_dp3_logs_output(corrupted_ms, caplog, tmp_path, monkeypatch):
         assert run_dp3(parset) == parset
 
     assert "Finishing processing" in caplog.text
+    assert gethostname() in caplog.text
+    assert "0%....10....20....30....40....50" in caplog.messages
+
+
+def test_read_lines_splits_progress_bar():
+    bar = "0%....10....20....30....40....50....60....70....80....90....100%"
+    steps = [bar[: 2 + 6 * tens] for tens in range(1, 10)]
+
+    lines = list(read_lines(io.StringIO(f"Processing\n\n{bar}\n 10% flagged\nDone")))
+
+    assert steps[0] == "0%....10"
+    assert lines == ["Processing", "", *steps, bar, " 10% flagged", "Done"]
 
 
 def test_run_dp3_raises_on_failure(tmp_path):
