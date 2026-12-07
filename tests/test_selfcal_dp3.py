@@ -17,7 +17,9 @@ from flint.selfcal.dp3 import (
     get_corrections,
     get_soltabs,
     get_solve_type,
+    get_weight_scales,
     normalise_amplitudes,
+    scale_weights,
 )
 
 
@@ -64,6 +66,8 @@ def write_h5parm(
     soltabs: dict[str, np.ndarray],
     pols: list[str] | None = None,
     axes: str | None = None,
+    time: np.ndarray | None = None,
+    ant: list[str] | None = None,
 ) -> Path:
     """An h5parm of the given soltabs, on time and antenna axes (plus polarisation if ``pols`` is set) unless ``axes`` is given."""
     axes = axes or ("time,ant,pol" if pols else "time,ant")
@@ -75,6 +79,10 @@ def write_h5parm(
             soltab.create_dataset("weight", data=np.ones_like(values))
             if pols:
                 soltab.create_dataset("pol", data=np.array(pols, dtype="S2"))
+            if time is not None:
+                soltab.create_dataset("time", data=time)
+            if ant:
+                soltab.create_dataset("ant", data=np.array(ant, dtype="S"))
 
     return h5parm
 
@@ -243,6 +251,116 @@ def test_normalise_amplitudes_needs_two_good_solutions(tmp_path):
 
     with h5py.File(normalise_amplitudes(h5parm)) as solutions:
         assert solutions["sol000/amplitude000/val"][:] == pytest.approx(3.0)
+
+
+def test_get_weight_scales(tmp_path):
+    """The scale is the mean square amplitude over frequency, for the two parallel hands"""
+    # On time, antenna, polarisation and frequency axes, written in another order
+    amplitudes = np.ones((2, 3, 4, 2))
+    amplitudes[:, 1, 0, :] = [1.0, 3.0]
+    amplitudes[:, 2, 3, :] = [np.nan, 2.0]
+    amplitudes[0, 0, 0, :] = np.nan
+    amplitudes[:, :, 1:3, :] = 50.0
+    h5parm = write_h5parm(
+        tmp_path / "solutions.h5",
+        {"amplitude000": amplitudes.transpose(3, 2, 0, 1)},
+        pols=["XX", "XY", "YX", "YY"],
+        axes="freq,pol,time,ant",
+    )
+
+    with h5py.File(h5parm) as solutions:
+        scales = get_weight_scales(solutions["sol000/amplitude000"])
+
+    expected = np.ones((2, 3, 2))
+    expected[:, 1, 0] = 5.0
+    expected[:, 2, 1] = 4.0
+    assert np.allclose(scales, expected)
+
+
+def test_get_weight_scales_polarisations(tmp_path):
+    """A table with no polarisation axis scales both feeds alike, and one with two scales each"""
+    scalar = write_h5parm(
+        tmp_path / "scalar.h5", {"amplitude000": np.full((1, 2), 3.0)}
+    )
+    diagonal = write_h5parm(
+        tmp_path / "diagonal.h5",
+        {"amplitude000": np.broadcast_to([2.0, 3.0], (1, 2, 2)).copy()},
+        pols=["XX", "YY"],
+    )
+
+    with h5py.File(scalar) as solutions:
+        scales = get_weight_scales(solutions["sol000/amplitude000"])
+    assert np.allclose(scales, np.full((1, 2, 2), 9.0))
+    with h5py.File(diagonal) as solutions:
+        scales = get_weight_scales(solutions["sol000/amplitude000"])
+    assert np.allclose(scales, np.broadcast_to([4.0, 9.0], (1, 2, 2)))
+
+
+def test_scale_weights(corrupted_ms, tmp_path):
+    """Each correlation is scaled by the gains of its two antennas' feeds at the nearest solution time"""
+    with table(str(corrupted_ms.path / "ANTENNA"), ack=False) as tab:
+        names = tab.getcol("NAME")
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        times = tab.getcol("TIME")
+        first, second = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
+        assert np.allclose(tab.getcol("WEIGHT"), 1.0)
+
+    # Two solutions: one for the first integration and one for the rest. The last
+    # antenna has no solution.
+    steps = np.unique(times)
+    solution_times = np.array([steps[0], steps[1:].mean()])
+    low, high = 3, 5
+    amplitudes = np.ones((2, len(names) - 1, 2))
+    amplitudes[0, low, :] = 0.5
+    amplitudes[:, high, 0] = 2.0
+    h5parm = write_h5parm(
+        tmp_path / "solutions.h5",
+        {"amplitude000": amplitudes, "phase000": np.zeros_like(amplitudes)},
+        pols=["XX", "YY"],
+        time=solution_times,
+        ant=names[:-1],
+    )
+
+    assert scale_weights(corrupted_ms, h5parm) == corrupted_ms
+
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        weights = tab.getcol("WEIGHT")
+    early = times == steps[0]
+    on_low = (first == low) | (second == low)
+    on_high = (first == high) | (second == high)
+    cross = first != second
+    last = len(names) - 1
+    assert np.allclose(weights[~on_low & ~on_high], 1.0)
+    assert ((first == last) | (second == last))[~on_low & ~on_high].any()
+    assert np.allclose(weights[early & on_low & ~on_high & cross], 0.25)
+    assert np.allclose(weights[early & on_low & ~cross], 0.0625)
+    assert np.allclose(weights[~early & on_low & ~on_high], 1.0)
+    assert np.allclose(weights[(first == high) & cross & ~on_low], [4, 4, 1, 1])
+    assert np.allclose(weights[(second == high) & cross & ~on_low], [4, 1, 4, 1])
+
+
+@pytest.mark.parametrize("update_weights", [True, False])
+def test_dp3_selfcal_ms_scales_weights(selfcal_ms, update_weights):
+    """An antenna with a gain of a half keeps a quarter of the weight on its baselines"""
+    low = 3
+    with table(str(selfcal_ms.path), readonly=False, ack=False) as tab:
+        gains = np.where(tab.getcol("ANTENNA1") == low, 0.5, 1.0)
+        gains = gains * np.where(tab.getcol("ANTENNA2") == low, 0.5, 1.0)
+        tab.putcol("DATA", tab.getcol("DATA") * gains[:, None, None])
+
+    # The second pass is a rerun of the round, which must not scale the weights again
+    for _ in range(2):
+        cal_ms = dp3_selfcal_ms(
+            selfcal_ms,
+            mode="dp3gaincal",
+            update_dp3_options={"caltype": "diagonal"},
+            update_dp3_selfcal_options={"update_weights": update_weights},
+        )
+
+    with table(str(cal_ms.path), ack=False) as tab:
+        weights = tab.getcol("WEIGHT")
+    expected = gains[:, None] ** 2 if update_weights else 1.0
+    assert np.allclose(weights, expected, rtol=1e-2)
 
 
 def test_dp3_selfcal_ms_rotation_diagonal(selfcal_ms):

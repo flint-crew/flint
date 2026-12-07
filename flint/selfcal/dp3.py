@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import numpy as np
+from casacore.tables import table
 
 from flint.dp3 import (
     DP3ApplyCalOptions,
@@ -21,6 +22,8 @@ from flint.selfcal.casa import copy_and_clean_ms_casagain
 from flint.utils import zip_folder
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import h5py
 
 DP3SolveMode: TypeAlias = Literal["dp3ddecal", "dp3gaincal"]
@@ -31,6 +34,8 @@ class DP3SelfCalOptions(BaseOptions):
 
     normalise_amplitudes: bool = True
     """Normalise amplitude solutions so self-calibration keeps the flux scale (see the DP3 docs)"""
+    update_weights: bool = True
+    """Scale the weights by the amplitude solutions that are applied (see the DP3 docs)"""
 
 
 def get_soltabs(h5parm: Path) -> list[str]:
@@ -104,6 +109,23 @@ def get_corrections(h5parm: Path, solve_type: str) -> DP3ApplyCalOptions:
     )
 
 
+def get_axes(soltab: h5py.Group) -> list[str]:
+    """The axis names of a solution table, in the order of its ``val`` array."""
+    axes = soltab["val"].attrs["AXES"]
+
+    return (axes.decode() if isinstance(axes, bytes) else axes).split(",")
+
+
+def get_amplitude_soltabs(solutions: h5py.File) -> Iterator[tuple[str, h5py.Group]]:
+    """The name and group of each amplitude table in an open h5parm."""
+    import h5py
+
+    for solset in solutions.values():
+        for name, soltab in solset.items():
+            if name.startswith("amplitude") and isinstance(soltab, h5py.Group):
+                yield name, soltab
+
+
 def get_row_hands(soltab: h5py.Group, axes: list[str]) -> np.ndarray:
     """For each polarisation, the index of the parallel hand of its row feed: XX and XY both map to XX."""
     if "pol" not in axes:
@@ -131,8 +153,7 @@ def normalise_soltab(soltab: h5py.Group, name: str) -> h5py.Group:
     Returns:
         h5py.Group: The same ``soltab``, with its ``val`` normalised
     """
-    axes = soltab["val"].attrs["AXES"]
-    axes = (axes.decode() if isinstance(axes, bytes) else axes).split(",")
+    axes = get_axes(soltab)
     values = soltab["val"][:]
     good = np.isfinite(values) & (soltab["weight"][:] > 0)
 
@@ -180,12 +201,92 @@ def normalise_amplitudes(h5parm: Path) -> Path:
     import h5py
 
     with h5py.File(h5parm, "r+") as solutions:
-        for solset in solutions.values():
-            for name, soltab in solset.items():
-                if name.startswith("amplitude") and isinstance(soltab, h5py.Group):
-                    normalise_soltab(soltab, name=f"{h5parm}:{name}")
+        for name, soltab in get_amplitude_soltabs(solutions):
+            normalise_soltab(soltab, name=f"{h5parm}:{name}")
 
     return h5parm
+
+
+def get_weight_scales(soltab: h5py.Group) -> np.ndarray:
+    """The mean square amplitude of each time, antenna and feed of an amplitude table.
+
+    Frequency and direction are averaged over, leaving out bad solutions. Where
+    none are good the scale is one.
+
+    Args:
+        soltab (h5py.Group): The amplitude table, with ``time`` and ``ant`` among its axes
+
+    Returns:
+        np.ndarray: The scales, of shape (time, ant, 2)
+    """
+    axes = get_axes(soltab)
+    values = soltab["val"][:]
+    good = np.isfinite(values) & (soltab["weight"][:] > 0)
+    squares = np.ma.masked_where(~good, values**2)
+    if "pol" not in axes:
+        squares, axes = squares[..., np.newaxis], [*axes, "pol"]
+
+    kept = [axes.index(axis) for axis in ("time", "ant", "pol")]
+    pooled = [index for index in range(squares.ndim) if index not in kept]
+    squares = squares.transpose(*kept, *pooled)
+    scales = squares.reshape(*squares.shape[:3], -1).mean(axis=-1).filled(1.0)
+
+    # The first and last polarisations are the parallel hands, be there one, two or four
+    return scales[..., [0, -1]]
+
+
+def scale_weights(ms: MS, h5parm: Path) -> MS:
+    """Scale ``WEIGHT`` by the amplitude solutions applied to the data, so data that was scaled up counts for less.
+
+    Each correlation of a row is multiplied by the mean square amplitudes of its
+    two antennas' feeds, at the nearest solution time. DP3 can only update
+    ``WEIGHT_SPECTRUM``, which ASKAP measurement sets lack. See the DP3 docs.
+
+    Args:
+        ms (MS): The measurement set the solutions were applied to, with the correlations XX, XY, YX and YY
+        h5parm (Path): The solutions that were applied
+
+    Returns:
+        MS: The same measurement set, with ``WEIGHT`` scaled
+    """
+    import h5py
+
+    with table(str(ms.path / "ANTENNA"), ack=False) as tab:
+        names = tab.getcol("NAME")
+
+    with (
+        h5py.File(h5parm, "r") as solutions,
+        table(str(ms.path), readonly=False, ack=False) as tab,
+    ):
+        if "WEIGHT_SPECTRUM" in tab.colnames():
+            logger.warning(
+                f"{ms.path} has WEIGHT_SPECTRUM, which imagers use in place of the WEIGHT scaled here"
+            )
+        times, weights = tab.getcol("TIME"), tab.getcol("WEIGHT")
+        antennas = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
+
+        factors = np.ones(weights.shape)
+        for _, soltab in get_amplitude_soltabs(solutions):
+            scales = get_weight_scales(soltab)
+            # An antenna DP3 did not solve for looks up the ones added at the end
+            scales = np.concatenate([scales, np.ones_like(scales[:, :1])], axis=1)
+            solved = list(soltab["ant"].asstr()[:])
+            lookup = np.array(
+                [solved.index(name) if name in solved else -1 for name in names]
+            )
+            solution_times = soltab["time"][:]
+            slots = np.searchsorted(
+                (solution_times[1:] + solution_times[:-1]) / 2, times
+            )
+            first, second = (scales[slots, lookup[antenna]] for antenna in antennas)
+            factors *= first[:, [0, 0, 1, 1]] * second[:, [0, 1, 0, 1]]
+
+        logger.info(
+            f"Scaling WEIGHT of {ms.path} by {factors.min():.3g} to {factors.max():.3g}"
+        )
+        tab.putcol("WEIGHT", (weights * factors).astype(weights.dtype))
+
+    return ms
 
 
 def dp3_selfcal_ms(
@@ -251,6 +352,13 @@ def dp3_selfcal_ms(
     if selfcal_options.normalise_amplitudes:
         normalise_amplitudes(h5parm)
 
-    return dp3_applycal(
+    cal_ms = dp3_applycal(
         cal_ms, h5parm=h5parm, options=get_corrections(h5parm, solve_type)
     )
+    # Scaled last. Once applycal has made CORRECTED_DATA a rerun of this round
+    # stops or starts from a fresh copy, so the weights are never scaled twice.
+    has_amplitudes = any(name.startswith("amplitude") for name in get_soltabs(h5parm))
+    if selfcal_options.update_weights and has_amplitudes:
+        cal_ms = scale_weights(cal_ms, h5parm)
+
+    return cal_ms

@@ -41,7 +41,7 @@ selfcal:
     dp3ddecal: {mode: diagonal, solint: 6, nchan: 1, datause: dual, smoothnessconstraint: 5.0e7}
 ```
 
-Each round writes its solutions to `<ms>.roundN.h5` and applies them to `CORRECTED_DATA`. Amplitude solutions are normalised first (see below), unless the `dp3selfcal` mode sets `normalise_amplitudes: false`.
+Each round writes its solutions to `<ms>.roundN.h5` and applies them to `CORRECTED_DATA`. Amplitude solutions are normalised first (see below), unless the `dp3selfcal` mode sets `normalise_amplitudes: false`. After an amplitude round the weights are scaled to match (see {ref}`Weights <dp3-weights>`).
 
 To translate CASA `gaincal` rounds, see [Moving self-calibration from CASA to DP3](casa_to_dp3.md).
 
@@ -67,6 +67,13 @@ Other tools differ:
 | LoSoTo `norm` | the caller's choice of axes | mean, in log space if asked (recommended for amplitudes) |
 | facetselfcal `normamps` | direction, all else pooled (`normslope` can take out a band tilt) | geometric mean |
 | flint | frequency solution, feed and direction | median |
+
+(dp3-weights)=
+### Weights
+
+Correcting an antenna with a low gain scales its visibilities up, and their noise with them. So after a round that solves for amplitudes, each correlation in the `WEIGHT` column is multiplied by the mean square amplitude of its two antennas' feeds, averaged over frequency, at the nearest solution time. An antenna at an amplitude of 0.5 keeps a quarter of its weight. CASA `applycal` does the same by default (`calwt`).
+
+DP3's own `updateweights` is not used, as it only writes a `WEIGHT_SPECTRUM` column, which ASKAP measurement sets do not have. A full-Jones solve is scaled by its parallel-hand amplitudes. Phase-only rounds leave the weights alone, and `dp3selfcal: {update_weights: false}` turns the scaling off.
 
 ## Accessing via the CLI
 
