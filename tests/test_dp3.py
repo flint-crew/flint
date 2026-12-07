@@ -256,7 +256,10 @@ def test_add_output_column_after_renames(corrupted_ms):
             tab.renamecol("CORRECTED_DATA", "DATA")
 
 
-def test_run_dp3_logs_output(corrupted_ms, caplog):
+def test_run_dp3_logs_output(corrupted_ms, caplog, tmp_path, monkeypatch):
+    # A dp3.py in the working directory must not be run in place of DP3
+    (tmp_path / "dp3.py").write_text("raise ImportError('not DP3')")
+    monkeypatch.chdir(tmp_path)
     parset = create_dp3_parset(corrupted_ms, ["count"])
 
     with caplog.at_level(logging.INFO, logger="flint"):

@@ -239,7 +239,9 @@ def run_dp3(parset: dict[str, str]) -> dict[str, str]:
     """Run a DP3 pipeline described by parset keys and values, logging its output, and return the parset."""
     logger.info(f"Running DP3 with {parset=}")
     code = "import dp3, sys; dp3.execute_from_command_line(sys.argv)"
-    command = [sys.executable, "-c", code, *(f"{k}={v}" for k, v in parset.items())]
+    # -P keeps the working directory off the import path, where a dp3.py would shadow DP3
+    arguments = (f"{key}={value}" for key, value in parset.items())
+    command = [sys.executable, "-P", "-c", code, *arguments]
     # DP3 ships no measures data. It inherits AIPSPATH, which the casacore import
     # at the top of this module points at python-casacore's copy, unless already set.
     # DP3's command line also refuses to run unless OpenBLAS is held to one thread.
