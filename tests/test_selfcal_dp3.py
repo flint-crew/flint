@@ -10,7 +10,7 @@ import pytest
 from casacore.tables import table
 
 import flint.selfcal.dp3 as selfcal_dp3
-from flint.dp3 import DP3DDECalOptions, DP3GainCalOptions
+from flint.dp3 import DP3DDECalOptions, DP3GainCalOptions, add_weight_spectrum
 from flint.options import MS
 from flint.selfcal.dp3 import (
     dp3_selfcal_ms,
@@ -361,6 +361,42 @@ def test_dp3_selfcal_ms_scales_weights(selfcal_ms, update_weights):
         weights = tab.getcol("WEIGHT")
     expected = gains[:, None] ** 2 if update_weights else 1.0
     assert np.allclose(weights, expected, rtol=1e-2)
+
+
+@pytest.mark.parametrize("by_option", [True, False])
+def test_dp3_selfcal_ms_weight_spectrum(selfcal_ms, by_option):
+    """DP3 scales WEIGHT_SPECTRUM whether the round adds it or it was there already"""
+    low = 3
+    with table(str(selfcal_ms.path), readonly=False, ack=False) as tab:
+        gains = np.where(tab.getcol("ANTENNA1") == low, 0.5, 1.0)
+        gains = gains * np.where(tab.getcol("ANTENNA2") == low, 0.5, 1.0)
+        tab.putcol("DATA", tab.getcol("DATA") * gains[:, None, None])
+    if not by_option:
+        add_weight_spectrum(selfcal_ms)
+
+    # The second pass is a rerun of the round, which must not scale the weights again
+    for _ in range(2):
+        cal_ms = dp3_selfcal_ms(
+            selfcal_ms,
+            mode="dp3gaincal",
+            update_dp3_options={"caltype": "diagonal"},
+            update_dp3_selfcal_options={"add_weight_spectrum": by_option},
+        )
+
+    with table(str(cal_ms.path), ack=False) as tab:
+        spectrum, weights = tab.getcol("WEIGHT_SPECTRUM"), tab.getcol("WEIGHT")
+    assert np.allclose(spectrum, gains[:, None, None] ** 2, rtol=1e-2)
+    assert np.allclose(weights, gains[:, None] ** 2, rtol=1e-2)
+
+
+def test_dp3_selfcal_ms_weight_spectrum_waits_for_amplitudes(selfcal_ms):
+    """A phase-only round has no weights to scale, so the column is not added yet"""
+    cal_ms = dp3_selfcal_ms(
+        selfcal_ms, update_dp3_selfcal_options={"add_weight_spectrum": True}
+    )
+
+    with table(str(cal_ms.path), ack=False) as tab:
+        assert "WEIGHT_SPECTRUM" not in tab.colnames()
 
 
 def test_dp3_selfcal_ms_rotation_diagonal(selfcal_ms):

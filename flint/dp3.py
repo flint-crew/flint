@@ -301,8 +301,11 @@ def get_model_column(ms: MS) -> str:
     return ms.model_column
 
 
-def add_output_column(ms: MS, column: str) -> MS:
-    """Add ``column`` to the measurement set, laid out like DATA, unless it is already there."""
+def add_output_column(ms: MS, column: str, value_type: str | None = None) -> MS:
+    """Add ``column`` to the measurement set, laid out like DATA, unless it is already there.
+
+    ``value_type`` gives its values a type other than that of DATA, e.g. "float".
+    """
     with table(str(ms.path), readonly=False, ack=False) as tab:
         if column in tab.colnames():
             return ms
@@ -315,7 +318,40 @@ def add_output_column(ms: MS, column: str) -> MS:
         dminfo["NAME"] = next(
             name for i in count() if (name := f"{column}_dm{i}") not in used
         )
-        tab.addcols(makecoldesc(column, tab.getcoldesc("DATA")), dminfo)
+        desc = tab.getcoldesc("DATA")
+        if value_type:
+            desc["valueType"] = value_type
+        tab.addcols(makecoldesc(column, desc), dminfo)
+
+    return ms
+
+
+def has_weight_spectrum(ms: MS) -> bool:
+    """Whether ``WEIGHT_SPECTRUM`` is there with values, which is DP3's own test before it uses the column."""
+    with table(str(ms.path), ack=False) as tab:
+        return "WEIGHT_SPECTRUM" in tab.colnames() and tab.iscelldefined(
+            "WEIGHT_SPECTRUM", 0
+        )
+
+
+def add_weight_spectrum(ms: MS) -> MS:
+    """Add ``WEIGHT_SPECTRUM`` to the measurement set, with ``WEIGHT`` in every channel, unless it already has values.
+
+    DP3 writes updated weights only to this column, and cannot make it itself when DATA has no fixed shape.
+    """
+    if has_weight_spectrum(ms):
+        return ms
+
+    logger.info(f"Adding WEIGHT_SPECTRUM to {ms.path}")
+    ms = add_output_column(ms, "WEIGHT_SPECTRUM", value_type="float")
+    with table(str(ms.path), readonly=False, ack=False) as tab:
+        channels = tab.getcell("DATA", 0).shape[0]
+        # A block of rows at a time, as the whole column is half the size of DATA
+        step = 1000
+        for start in range(0, tab.nrows(), step):
+            weights = tab.getcol("WEIGHT", start, step)
+            spectrum = weights[:, None].repeat(channels, axis=1)
+            tab.putcol("WEIGHT_SPECTRUM", spectrum, start, len(weights))
 
     return ms
 

@@ -12,9 +12,11 @@ from flint.dp3 import (
     DP3ApplyCalOptions,
     DP3DDECalOptions,
     DP3GainCalOptions,
+    add_weight_spectrum,
     dp3_applycal,
     dp3_ddecal,
     dp3_gaincal,
+    has_weight_spectrum,
 )
 from flint.logging import logger
 from flint.options import MS, BaseOptions
@@ -36,6 +38,8 @@ class DP3SelfCalOptions(BaseOptions):
     """Normalise amplitude solutions so self-calibration keeps the flux scale (see the DP3 docs)"""
     update_weights: bool = True
     """Scale the weights by the amplitude solutions that are applied (see the DP3 docs)"""
+    add_weight_spectrum: bool = False
+    """Add a WEIGHT_SPECTRUM column at the first amplitude round, so DP3 scales the weights of each channel (see the DP3 docs)"""
 
 
 def get_soltabs(h5parm: Path) -> list[str]:
@@ -239,8 +243,8 @@ def scale_weights(ms: MS, h5parm: Path) -> MS:
     """Scale ``WEIGHT`` by the amplitude solutions applied to the data, so data that was scaled up counts for less.
 
     Each correlation of a row is multiplied by the mean square amplitudes of its
-    two antennas' feeds, at the nearest solution time. DP3 can only update
-    ``WEIGHT_SPECTRUM``, which ASKAP measurement sets lack. See the DP3 docs.
+    two antennas' feeds, at the nearest solution time. DP3 itself only updates
+    ``WEIGHT_SPECTRUM``, which it is asked to do where that column exists. See the DP3 docs.
 
     Args:
         ms (MS): The measurement set the solutions were applied to, with the correlations XX, XY, YX and YY
@@ -258,10 +262,6 @@ def scale_weights(ms: MS, h5parm: Path) -> MS:
         h5py.File(h5parm, "r") as solutions,
         table(str(ms.path), readonly=False, ack=False) as tab,
     ):
-        if "WEIGHT_SPECTRUM" in tab.colnames():
-            logger.warning(
-                f"{ms.path} has WEIGHT_SPECTRUM, which imagers use in place of the WEIGHT scaled here"
-            )
         times, weights = tab.getcol("TIME"), tab.getcol("WEIGHT")
         antennas = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
 
@@ -352,13 +352,19 @@ def dp3_selfcal_ms(
     if selfcal_options.normalise_amplitudes:
         normalise_amplitudes(h5parm)
 
-    cal_ms = dp3_applycal(
-        cal_ms, h5parm=h5parm, options=get_corrections(h5parm, solve_type)
-    )
-    # Scaled last. Once applycal has made CORRECTED_DATA a rerun of this round
-    # stops or starts from a fresh copy, so the weights are never scaled twice.
     has_amplitudes = any(name.startswith("amplitude") for name in get_soltabs(h5parm))
-    if selfcal_options.update_weights and has_amplitudes:
+    scale = selfcal_options.update_weights and has_amplitudes
+    if scale and selfcal_options.add_weight_spectrum:
+        cal_ms = add_weight_spectrum(cal_ms)
+    corrections = get_corrections(h5parm, solve_type)
+    # Imagers read WEIGHT_SPECTRUM in place of WEIGHT, so where it has values DP3 must
+    # scale it, whether or not this round is the one that asked for it to be added.
+    if scale and has_weight_spectrum(cal_ms):
+        corrections = corrections.with_options(updateweights=True)
+    cal_ms = dp3_applycal(cal_ms, h5parm=h5parm, options=corrections)
+    # WEIGHT is scaled last. Once applycal has made CORRECTED_DATA a rerun of this round
+    # stops or starts from a fresh copy, so the weights are never scaled twice.
+    if scale:
         cal_ms = scale_weights(cal_ms, h5parm)
 
     return cal_ms

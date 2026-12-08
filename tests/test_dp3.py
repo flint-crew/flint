@@ -12,7 +12,7 @@ from socket import gethostname
 
 import numpy as np
 import pytest
-from casacore.tables import table
+from casacore.tables import makearrcoldesc, maketabdesc, table
 from pydantic import ValidationError
 
 from flint.dp3 import (
@@ -22,6 +22,7 @@ from flint.dp3 import (
     DP3GainCalOptions,
     DP3PreFlaggerOptions,
     add_output_column,
+    add_weight_spectrum,
     create_dp3_parset,
     dp3_applycal,
     dp3_ddecal,
@@ -29,6 +30,7 @@ from flint.dp3 import (
     dp3_gaincal,
     dp3_solve_apply,
     get_parser,
+    has_weight_spectrum,
     options_to_parset,
     read_lines,
     run_dp3,
@@ -257,6 +259,42 @@ def test_add_output_column_after_renames(corrupted_ms):
             assert added["NAME"] != data["NAME"]
             tab.removecols("DATA")
             tab.renamecol("CORRECTED_DATA", "DATA")
+
+
+def test_add_weight_spectrum(corrupted_ms):
+    """Every channel starts with its row's weight, and a second call leaves the column alone"""
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        weights = np.arange(tab.nrows() * 4, dtype=np.float32).reshape(-1, 4)
+        tab.putcol("WEIGHT", weights)
+    assert not has_weight_spectrum(corrupted_ms)
+
+    assert add_weight_spectrum(corrupted_ms) == corrupted_ms
+    assert has_weight_spectrum(corrupted_ms)
+
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        spectrum = tab.getcol("WEIGHT_SPECTRUM")
+        assert spectrum.dtype == np.float32
+        assert spectrum.shape == tab.getcol("DATA").shape
+        assert (spectrum == weights[:, None]).all()
+        assert tab.getdminfo("WEIGHT_SPECTRUM")["TYPE"] == tab.getdminfo("DATA")["TYPE"]
+        tab.putcol("WEIGHT_SPECTRUM", spectrum + 1)
+
+    add_weight_spectrum(corrupted_ms)
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        assert (tab.getcol("WEIGHT_SPECTRUM") == spectrum + 1).all()
+
+
+def test_add_weight_spectrum_fills_empty_column(corrupted_ms):
+    """An empty column, as CASA can leave, is not one DP3 can update until it is filled"""
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        desc = makearrcoldesc("WEIGHT_SPECTRUM", 0.0, ndim=2, valuetype="float")
+        tab.addcols(maketabdesc(desc))
+    assert not has_weight_spectrum(corrupted_ms)
+
+    add_weight_spectrum(corrupted_ms)
+
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        assert (tab.getcol("WEIGHT_SPECTRUM") == tab.getcol("WEIGHT")[:, None]).all()
 
 
 def test_run_dp3_logs_output(corrupted_ms, caplog, tmp_path, monkeypatch):

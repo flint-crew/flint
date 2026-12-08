@@ -73,7 +73,11 @@ Other tools differ:
 
 Correcting an antenna with a low gain scales its visibilities up, and their noise with them. So after a round that solves for amplitudes, each correlation in the `WEIGHT` column is multiplied by the mean square amplitude of its two antennas' feeds, averaged over frequency, at the nearest solution time. An antenna at an amplitude of 0.5 keeps a quarter of its weight. CASA `applycal` does the same by default (`calwt`).
 
-DP3's own `updateweights` is not used, as it only writes a `WEIGHT_SPECTRUM` column, which ASKAP measurement sets do not have. A full-Jones solve is scaled by its parallel-hand amplitudes. Phase-only rounds leave the weights alone, and `dp3selfcal: {update_weights: false}` turns the scaling off.
+A full-Jones solve is scaled by its parallel-hand amplitudes. Phase-only rounds leave the weights alone, and `dp3selfcal: {update_weights: false}` turns the scaling off.
+
+DP3 can scale the weights of each channel itself, but only in a `WEIGHT_SPECTRUM` column, which ASKAP measurement sets do not have and DP3 can not add to them. With `dp3selfcal: {add_weight_spectrum: true}` flint adds that column, filled from `WEIGHT`, at the first round that applies amplitudes. From then on DP3 scales it in every amplitude round, and imagers use it in place of `WEIGHT`, which flint still scales to match.
+
+This is worth having when amplitudes are solved in blocks of channels (`nchan`) or with `fulljones`. With one solution across the band it gives the same weights as `WEIGHT`. The column is about half the size of `DATA`, every later apply writes it again, and nothing removes it.
 
 ## Accessing via the CLI
 
