@@ -11,7 +11,7 @@ A self-calibration round solves with DP3 instead of CASA `gaincal` when that rou
 | `nspw: 4` | `nchan: 72` | `nchan: 72` | Channels per solution, so 288 channels / 4. `0` is the whole band. |
 | `uvrange: ">200m"` | `uvmmin: 200` | `uvmmin: 200` | `"<5000m"` is `uvmmax: 5000`. For `klambda` ranges use `uvlambdamin`. |
 | `solnorm: true` | `dp3selfcal: {normalise_amplitudes: true}` | the same | On by default. Normalises per frequency solution like `solnorm` per spectral window, but also per feed and with the median, not the root mean square; see {ref}`Amplitude normalisation <dp3-normalisation>`. |
-| `calwt` (`applycal`, on by default) | `dp3selfcal: {update_weights: true}` | the same | On by default. Scales `WEIGHT` by the amplitudes applied, averaged over the band, or each channel with `add_weight_spectrum`; see {ref}`Weights <dp3-weights>`. |
+| `calwt` (`applycal`, on by default) | `dp3selfcal: {update_weights: true}` | the same | On by default. Scales `WEIGHT` by the amplitudes applied, averaged over the band, or each channel with `weight_to_weight_spectrum`; see {ref}`Weights <dp3-weights>`. |
 | `minsnr` | none | none | DP3 does not flag low signal-to-noise solutions. Flint's default of `0.0` already turns this off. |
 | `selectdata`, `round` | none | none | DP3 always applies its uv cuts, and needs no round number. |
 

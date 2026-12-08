@@ -380,7 +380,7 @@ def test_dp3_selfcal_ms_weight_spectrum(selfcal_ms, by_option):
             selfcal_ms,
             mode="dp3gaincal",
             update_dp3_options={"caltype": "diagonal"},
-            update_dp3_selfcal_options={"add_weight_spectrum": by_option},
+            update_dp3_selfcal_options={"weight_to_weight_spectrum": by_option},
         )
 
     with table(str(cal_ms.path), ack=False) as tab:
@@ -392,7 +392,7 @@ def test_dp3_selfcal_ms_weight_spectrum(selfcal_ms, by_option):
 def test_dp3_selfcal_ms_weight_spectrum_waits_for_amplitudes(selfcal_ms):
     """A phase-only round has no weights to scale, so the column is not added yet"""
     cal_ms = dp3_selfcal_ms(
-        selfcal_ms, update_dp3_selfcal_options={"add_weight_spectrum": True}
+        selfcal_ms, update_dp3_selfcal_options={"weight_to_weight_spectrum": True}
     )
 
     with table(str(cal_ms.path), ack=False) as tab:

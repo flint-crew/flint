@@ -38,8 +38,8 @@ class DP3SelfCalOptions(BaseOptions):
     """Normalise amplitude solutions so self-calibration keeps the flux scale (see the DP3 docs)"""
     update_weights: bool = True
     """Scale the weights by the amplitude solutions that are applied (see the DP3 docs)"""
-    add_weight_spectrum: bool = False
-    """Add a WEIGHT_SPECTRUM column at the first amplitude round, so DP3 scales the weights of each channel (see the DP3 docs)"""
+    weight_to_weight_spectrum: bool = False
+    """Copy WEIGHT into a new WEIGHT_SPECTRUM column at the first amplitude round, the only column DP3 can scale weights in (see the DP3 docs)"""
 
 
 def get_soltabs(h5parm: Path) -> list[str]:
@@ -354,10 +354,10 @@ def dp3_selfcal_ms(
 
     has_amplitudes = any(name.startswith("amplitude") for name in get_soltabs(h5parm))
     scale = selfcal_options.update_weights and has_amplitudes
-    if scale and selfcal_options.add_weight_spectrum:
+    if scale and selfcal_options.weight_to_weight_spectrum:
         cal_ms = add_weight_spectrum(cal_ms)
     corrections = get_corrections(h5parm, solve_type)
-    # Imagers read WEIGHT_SPECTRUM in place of WEIGHT, so where it has values DP3 must
+    # Imagers read WEIGHT_SPECTRUM in place of WEIGHT, so where it is filled DP3 must
     # scale it, whether or not this round is the one that asked for it to be added.
     if scale and has_weight_spectrum(cal_ms):
         corrections = corrections.with_options(updateweights=True)

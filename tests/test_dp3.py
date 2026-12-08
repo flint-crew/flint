@@ -12,7 +12,7 @@ from socket import gethostname
 
 import numpy as np
 import pytest
-from casacore.tables import makearrcoldesc, maketabdesc, table
+from casacore.tables import table
 from pydantic import ValidationError
 
 from flint.dp3 import (
@@ -284,11 +284,16 @@ def test_add_weight_spectrum(corrupted_ms):
         assert (tab.getcol("WEIGHT_SPECTRUM") == spectrum + 1).all()
 
 
-def test_add_weight_spectrum_fills_empty_column(corrupted_ms):
-    """An empty column, as CASA can leave, is not one DP3 can update until it is filled"""
+@pytest.mark.parametrize("filled_rows", [0, 1000])
+def test_add_weight_spectrum_finishes_the_fill(corrupted_ms, filled_rows):
+    """A column left empty, or part filled by a run that was cut short, is filled to the end"""
+    add_output_column(corrupted_ms, "WEIGHT_SPECTRUM", value_type="float")
     with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
-        desc = makearrcoldesc("WEIGHT_SPECTRUM", 0.0, ndim=2, valuetype="float")
-        tab.addcols(maketabdesc(desc))
+        if filled_rows:
+            channels = tab.getcell("DATA", 0).shape[0]
+            weights = tab.getcol("WEIGHT", 0, filled_rows)
+            spectrum = weights[:, None].repeat(channels, axis=1)
+            tab.putcol("WEIGHT_SPECTRUM", spectrum, 0, filled_rows)
     assert not has_weight_spectrum(corrupted_ms)
 
     add_weight_spectrum(corrupted_ms)

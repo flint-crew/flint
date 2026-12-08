@@ -327,15 +327,16 @@ def add_output_column(ms: MS, column: str, value_type: str | None = None) -> MS:
 
 
 def has_weight_spectrum(ms: MS) -> bool:
-    """Whether ``WEIGHT_SPECTRUM`` is there with values, which is DP3's own test before it uses the column."""
+    """Whether ``WEIGHT_SPECTRUM`` is there and filled, so DP3 can read and update it."""
     with table(str(ms.path), ack=False) as tab:
+        # Filled from the first row on, so a fill that was cut short leaves the last row empty
         return "WEIGHT_SPECTRUM" in tab.colnames() and tab.iscelldefined(
-            "WEIGHT_SPECTRUM", 0
+            "WEIGHT_SPECTRUM", tab.nrows() - 1
         )
 
 
 def add_weight_spectrum(ms: MS) -> MS:
-    """Add ``WEIGHT_SPECTRUM`` to the measurement set, with ``WEIGHT`` in every channel, unless it already has values.
+    """Add ``WEIGHT_SPECTRUM`` to the measurement set, with ``WEIGHT`` in every channel, unless it is already filled.
 
     DP3 writes updated weights only to this column, and cannot make it itself when DATA has no fixed shape.
     """
