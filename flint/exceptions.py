@@ -63,6 +63,10 @@ class GainCalError(FlintException):
     pass
 
 
+class DP3Error(FlintException):
+    """Raised when a DP3 run fails"""
+
+
 class CleanDivergenceError(FlintException):
     """Raised if it is detected that cleaning has diverged."""
 

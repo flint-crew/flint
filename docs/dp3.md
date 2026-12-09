@@ -6,7 +6,7 @@
 pip install 'askap-flint[dp3]'
 ```
 
-DP3 is driven through its Python interface, so no container is needed. Each task builds the DP3 settings in memory and makes a single pass over the measurement set, updating it in place.
+DP3 runs from its Python package in a process of its own, so no container is needed, and its output is passed to the `flint` logger, along with the host it ran on. DP3's progress bar is logged each time it gains ten percent. Each task builds the DP3 settings in memory and makes a single pass over the measurement set, updating it in place.
 
 ## Tasks
 
@@ -41,7 +41,7 @@ selfcal:
     dp3ddecal: {mode: diagonal, solint: 6, nchan: 1, datause: dual, smoothnessconstraint: 5.0e7}
 ```
 
-Each round writes its solutions to `<ms>.roundN.h5` and applies them to `CORRECTED_DATA`. Amplitude solutions are normalised first (see below), unless the `dp3selfcal` mode sets `normalise_amplitudes: false`.
+Each round writes its solutions to `<ms>.roundN.h5` and applies them to `CORRECTED_DATA`. Amplitude solutions are normalised first (see below), unless the `dp3selfcal` mode sets `normalise_amplitudes: false`. After an amplitude round the weights are scaled to match (see {ref}`Weights <dp3-weights>`).
 
 To translate CASA `gaincal` rounds, see [Moving self-calibration from CASA to DP3](casa_to_dp3.md).
 
@@ -67,6 +67,17 @@ Other tools differ:
 | LoSoTo `norm` | the caller's choice of axes | mean, in log space if asked (recommended for amplitudes) |
 | facetselfcal `normamps` | direction, all else pooled (`normslope` can take out a band tilt) | geometric mean |
 | flint | frequency solution, feed and direction | median |
+
+(dp3-weights)=
+### Weights
+
+Correcting an antenna with a low gain scales its visibilities up, and their noise with them. So after a round that solves for amplitudes, each correlation in the `WEIGHT` column is multiplied by the mean square amplitude of its two antennas' feeds, averaged over frequency, at the nearest solution time. An antenna at an amplitude of 0.5 keeps a quarter of its weight. CASA `applycal` does the same by default (`calwt`).
+
+A full-Jones solve is scaled by its parallel-hand amplitudes. Phase-only rounds leave the weights alone, and `dp3selfcal: {update_weights: false}` turns the scaling off.
+
+DP3 can scale the weights of each channel itself, but only in a `WEIGHT_SPECTRUM` column, which ASKAP measurement sets do not have and DP3 can not add to them. With `dp3selfcal: {weight_to_weight_spectrum: true}` flint copies `WEIGHT` into a new `WEIGHT_SPECTRUM` column at the first round that applies amplitudes, only so that DP3 has a column it can scale. From then on DP3 scales it in every amplitude round, and imagers use it in place of `WEIGHT`, which flint still scales to match.
+
+This is worth having when amplitudes are solved in blocks of channels (`nchan`) or with `fulljones`. With one solution across the band it gives the same weights as `WEIGHT`. The column is about half the size of `DATA`, every later apply writes it again, and nothing removes it.
 
 ## Accessing via the CLI
 
