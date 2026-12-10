@@ -6,7 +6,10 @@
 		// Sets the run context to one level up instead of the .devcontainer folder.
 		"context": "..",
 		// Update the 'dockerFile' property if you aren't using the standard 'Dockerfile' filename.
-		"dockerfile": "../containers/Dockerfile-dev",
+		"dockerfile": "../containers/Dockerfile",
+		"args": {
+			"EXTRAS": "--all-extras"
+		},
 		"options": [
 			"--platform=linux/x86_64"
 		]

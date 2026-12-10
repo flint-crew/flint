@@ -1,12 +1,19 @@
-"""Run DP3 steps against measurement sets through DP3's Python interface"""
+"""Run DP3 steps against measurement sets with the DP3 Python package"""
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import sys
 from argparse import ArgumentParser
+from collections import deque
+from itertools import count
 from pathlib import Path
-from typing import Annotated, Literal, Self, TypeAlias
+from typing import IO, TYPE_CHECKING, Annotated, Literal, Self, TypeAlias
 
 from capn_crunch import add_options_to_parser, create_options_from_parser
+from casacore.tables import makecoldesc, table
 from pydantic import (
     Field,
     FilePath,
@@ -15,10 +22,14 @@ from pydantic import (
     model_validator,
 )
 
+from flint.exceptions import DP3Error
 from flint.logging import logger
 from flint.ms import check_column_in_ms
 from flint.options import MS, BaseOptions
-from flint.utils import get_packaged_resource_path
+from flint.utils import get_packaged_resource_path, log_job_environment
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 DDECalMode: TypeAlias = Literal[
     "scalar",
@@ -228,24 +239,50 @@ def create_dp3_parset(
     return parset
 
 
-def run_dp3(parset: dict[str, str]) -> None:
-    """Run a DP3 pipeline described by parset keys and values."""
-    # DP3 ships no measures data. Importing casacore first points AIPSPATH at
-    # python-casacore's copy, unless one is already set.
-    import casacore  # noqa: F401
-    import dp3
-    import dp3.parameterset
+def read_lines(stream: IO[str]) -> Iterator[str]:
+    """Yield the lines of DP3's output, with its progress bar as a separate line for each ten percent.
 
+    Each step of the bar is then logged with its own time, which is useful for tracing timing problems.
+    """
+    line = ""
+    # DP3 writes its bar, 0%....10....20, bit by bit on one line, so read by character
+    for character in iter(lambda: stream.read(1), ""):
+        if character == "\n":
+            yield line
+            line = ""
+            continue
+        line += character
+        if re.fullmatch(r"0%(\.{4}[1-9]0){1,9}", line):
+            yield line
+    if line:
+        yield line
+
+
+def run_dp3(parset: dict[str, str]) -> dict[str, str]:
+    """Run a DP3 pipeline described by parset keys and values, logging its output, and return the parset."""
+    log_job_environment()
     logger.info(f"Running DP3 with {parset=}")
-    parameter_set = dp3.parameterset.ParameterSet()
-    for key, value in parset.items():
-        parameter_set.add(key, value)
+    code = "import dp3, sys; dp3.execute_from_command_line(sys.argv)"
+    # -P keeps the working directory off the import path, where a dp3.py would shadow DP3
+    arguments = (f"{key}={value}" for key, value in parset.items())
+    command = [sys.executable, "-P", "-c", code, *arguments]
+    # DP3 ships no measures data. It inherits AIPSPATH, which the casacore import
+    # at the top of this module points at python-casacore's copy, unless already set.
+    # DP3's command line also refuses to run unless OpenBLAS is held to one thread.
+    env = os.environ | {"OPENBLAS_NUM_THREADS": "1"}
+    with subprocess.Popen(
+        command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    ) as process:
+        assert process.stdout is not None
+        tail: deque[str] = deque(maxlen=10)
+        for line in read_lines(process.stdout):
+            logger.info(line)
+            tail.append(line)
+    if process.returncode:
+        tail_text = "\n".join(tail)
+        raise DP3Error(f"DP3 exited with code {process.returncode}:\n{tail_text}")
 
-    first_step = dp3.make_main_steps(parameter_set)
-    first_step.set_info(dp3.DPInfo())
-    while first_step.process(dp3.DPBuffer()):
-        pass
-    first_step.finish()
+    return parset
 
 
 def check_columns(ms: MS, *columns: str | None) -> None:
@@ -262,6 +299,62 @@ def get_model_column(ms: MS) -> str:
     check_columns(ms, ms.column, ms.model_column)
 
     return ms.model_column
+
+
+def add_output_column(ms: MS, column: str, value_type: str | None = None) -> MS:
+    """Add ``column`` to the measurement set, laid out like DATA, unless it is already there.
+
+    ``value_type`` gives its values a type other than that of DATA, e.g. "float".
+    """
+    with table(str(ms.path), readonly=False, ack=False) as tab:
+        if column in tab.colnames():
+            return ms
+
+        # DP3 names a new column's data manager <column>_dm, and a column renamed
+        # between self-calibration rounds keeps that name, so DP3 cannot add it again.
+        # Adding it here under an unused name avoids the clash, and DP3 writes into it.
+        used = {info["NAME"] for info in tab.getdminfo().values()}
+        dminfo = tab.getdminfo("DATA")
+        dminfo["NAME"] = next(
+            name for i in count() if (name := f"{column}_dm{i}") not in used
+        )
+        desc = tab.getcoldesc("DATA")
+        if value_type:
+            desc["valueType"] = value_type
+        tab.addcols(makecoldesc(column, desc), dminfo)
+
+    return ms
+
+
+def has_weight_spectrum(ms: MS) -> bool:
+    """Whether ``WEIGHT_SPECTRUM`` is there and filled, so DP3 can read and update it."""
+    with table(str(ms.path), ack=False) as tab:
+        # Filled from the first row on, so a fill that was cut short leaves the last row empty
+        return "WEIGHT_SPECTRUM" in tab.colnames() and tab.iscelldefined(
+            "WEIGHT_SPECTRUM", tab.nrows() - 1
+        )
+
+
+def add_weight_spectrum(ms: MS) -> MS:
+    """Add ``WEIGHT_SPECTRUM`` to the measurement set, with ``WEIGHT`` in every channel, unless it is already filled.
+
+    DP3 writes updated weights only to this column, and cannot make it itself when DATA has no fixed shape.
+    """
+    if has_weight_spectrum(ms):
+        return ms
+
+    logger.info(f"Adding WEIGHT_SPECTRUM to {ms.path}")
+    ms = add_output_column(ms, "WEIGHT_SPECTRUM", value_type="float")
+    with table(str(ms.path), readonly=False, ack=False) as tab:
+        channels = tab.getcell("DATA", 0).shape[0]
+        # A block of rows at a time, as the whole column is half the size of DATA
+        step = 1000
+        for start in range(0, tab.nrows(), step):
+            weights = tab.getcol("WEIGHT", start, step)
+            spectrum = weights[:, None].repeat(channels, axis=1)
+            tab.putcol("WEIGHT_SPECTRUM", spectrum, start, len(weights))
+
+    return ms
 
 
 def dp3_flag(
@@ -363,6 +456,8 @@ def dp3_gaincal(
         "gaincal.parmdb": str(h5parm),
         "gaincal.applysolution": str(output_column is not None).lower(),
     }
+    if output_column:
+        ms = add_output_column(ms, output_column)
     run_dp3(parset)
 
     if output_column:
@@ -414,6 +509,7 @@ def dp3_applycal(
     }
     for name, soltab in zip(corrections, options.correction):
         parset[f"applycal.{name}.correction"] = soltab
+    ms = add_output_column(ms, output_column)
     run_dp3(parset)
 
     return ms.with_options(column=output_column, h5parm=None)

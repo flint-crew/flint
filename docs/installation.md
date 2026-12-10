@@ -57,6 +57,16 @@ singularity pull docker://ghcr.io/flint-crew/flint:{tag}
 
 See the [GitHub packages](https://github.com/flint-crew/flint/pkgs/container/flint) page for the list of available version tags.
 
+To test a version of `flint` that is not released, such as a pull request, branch or commit, build a container of it with the **Try a flint container** workflow: open Actions, then **Try a flint container**, then **Run workflow**, and type a pull request number, branch, tag or commit. Or, from a terminal:
+
+```bash
+gh workflow run docker-try.yml -f ref=478
+```
+
+The image is pushed as `ghcr.io/flint-crew/flint:try-<label>`, where the label is `pr-<number>`, the branch or tag name, or the commit. The run summary lists the `apptainer pull` command.
+
+The image installs `flint` with its `all` optional dependencies: `casa`, `rmsynth`, `dp3`, `iono` and `extras`. `extras` adds `vis_download`, which downloads visibilities and holography from CASDA. Run `casda_login <username>` once to store your CASDA password, and later `vis_download --username <username> <sbid>` runs will not ask for it (setting `CASDA_USERNAME` works in place of `--username`). The password is stored unencrypted in `~/.local/share/python_keyring/keyring_pass.cfg`, and only you can read the file.
+
 To run pipelines from the container on a Slurm cluster, see [Running flint from its container on Slurm](container_slurm.md).
 
 ## Containers

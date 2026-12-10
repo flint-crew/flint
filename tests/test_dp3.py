@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
+from socket import gethostname
 
 import numpy as np
 import pytest
@@ -18,6 +21,8 @@ from flint.dp3 import (
     DP3DDECalOptions,
     DP3GainCalOptions,
     DP3PreFlaggerOptions,
+    add_output_column,
+    add_weight_spectrum,
     create_dp3_parset,
     dp3_applycal,
     dp3_ddecal,
@@ -25,8 +30,12 @@ from flint.dp3 import (
     dp3_gaincal,
     dp3_solve_apply,
     get_parser,
+    has_weight_spectrum,
     options_to_parset,
+    read_lines,
+    run_dp3,
 )
+from flint.exceptions import DP3Error
 from flint.options import MS
 
 
@@ -88,6 +97,7 @@ def test_create_dp3_parset():
 def test_applycal_parset(monkeypatch, tmp_path):
     parsets = []
     monkeypatch.setattr("flint.dp3.run_dp3", parsets.append)
+    monkeypatch.setattr("flint.dp3.add_output_column", lambda ms, column: ms)
     h5parm = tmp_path / "sol.h5"
     h5parm.touch()
 
@@ -111,6 +121,7 @@ def test_applycal_parset_fulljones(monkeypatch, tmp_path):
     """The soltabs a full-Jones correction reads are set on the step, which its sub-step inherits"""
     parsets = []
     monkeypatch.setattr("flint.dp3.run_dp3", parsets.append)
+    monkeypatch.setattr("flint.dp3.add_output_column", lambda ms, column: ms)
     h5parm = tmp_path / "sol.h5"
     h5parm.touch()
 
@@ -232,6 +243,94 @@ def test_dp3_solve_apply(corrupted_ms, options):
     assert ms.column == "CORRECTED_DATA"
     assert ms.h5parm is None
     assert_corrected_matches_model(ms)
+
+
+def test_add_output_column_after_renames(corrupted_ms):
+    """A renamed column keeps its data manager's name, which the next column must not reuse"""
+    for _ in range(3):
+        assert add_output_column(corrupted_ms, "CORRECTED_DATA") == corrupted_ms
+        # A second call finds the column and leaves it alone
+        add_output_column(corrupted_ms, "CORRECTED_DATA")
+
+        with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+            added = tab.getdminfo("CORRECTED_DATA")
+            data = tab.getdminfo("DATA")
+            assert added["TYPE"] == data["TYPE"]
+            assert added["NAME"] != data["NAME"]
+            tab.removecols("DATA")
+            tab.renamecol("CORRECTED_DATA", "DATA")
+
+
+def test_add_weight_spectrum(corrupted_ms):
+    """Every channel starts with its row's weight, and a second call leaves the column alone"""
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        weights = np.arange(tab.nrows() * 4, dtype=np.float32).reshape(-1, 4)
+        tab.putcol("WEIGHT", weights)
+    assert not has_weight_spectrum(corrupted_ms)
+
+    assert add_weight_spectrum(corrupted_ms) == corrupted_ms
+    assert has_weight_spectrum(corrupted_ms)
+
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        spectrum = tab.getcol("WEIGHT_SPECTRUM")
+        assert spectrum.dtype == np.float32
+        assert spectrum.shape == tab.getcol("DATA").shape
+        assert (spectrum == weights[:, None]).all()
+        assert tab.getdminfo("WEIGHT_SPECTRUM")["TYPE"] == tab.getdminfo("DATA")["TYPE"]
+        tab.putcol("WEIGHT_SPECTRUM", spectrum + 1)
+
+    add_weight_spectrum(corrupted_ms)
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        assert (tab.getcol("WEIGHT_SPECTRUM") == spectrum + 1).all()
+
+
+@pytest.mark.parametrize("filled_rows", [0, 1000])
+def test_add_weight_spectrum_finishes_the_fill(corrupted_ms, filled_rows):
+    """A column left empty, or part filled by a run that was cut short, is filled to the end"""
+    add_output_column(corrupted_ms, "WEIGHT_SPECTRUM", value_type="float")
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        if filled_rows:
+            channels = tab.getcell("DATA", 0).shape[0]
+            weights = tab.getcol("WEIGHT", 0, filled_rows)
+            spectrum = weights[:, None].repeat(channels, axis=1)
+            tab.putcol("WEIGHT_SPECTRUM", spectrum, 0, filled_rows)
+    assert not has_weight_spectrum(corrupted_ms)
+
+    add_weight_spectrum(corrupted_ms)
+
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        assert (tab.getcol("WEIGHT_SPECTRUM") == tab.getcol("WEIGHT")[:, None]).all()
+
+
+def test_run_dp3_logs_output(corrupted_ms, caplog, tmp_path, monkeypatch):
+    # A dp3.py in the working directory must not be run in place of DP3
+    (tmp_path / "dp3.py").write_text("raise ImportError('not DP3')")
+    monkeypatch.chdir(tmp_path)
+    parset = create_dp3_parset(corrupted_ms, ["count"])
+
+    with caplog.at_level(logging.INFO, logger="flint"):
+        assert run_dp3(parset) == parset
+
+    assert "Finishing processing" in caplog.text
+    assert gethostname() in caplog.text
+    assert "0%....10....20....30....40....50" in caplog.messages
+
+
+def test_read_lines_splits_progress_bar():
+    bar = "0%....10....20....30....40....50....60....70....80....90....100%"
+    steps = [bar[: 2 + 6 * tens] for tens in range(1, 10)]
+
+    lines = list(read_lines(io.StringIO(f"Processing\n\n{bar}\n 10% flagged\nDone")))
+
+    assert steps[0] == "0%....10"
+    assert lines == ["Processing", "", *steps, bar, " 10% flagged", "Done"]
+
+
+def test_run_dp3_raises_on_failure(tmp_path):
+    parset = {"msin": str(tmp_path / "missing.ms"), "msout": ".", "steps": "[]"}
+
+    with pytest.raises(DP3Error, match="No such MS"):
+        run_dp3(parset)
 
 
 def test_dp3_finds_measures_data(corrupted_ms):
