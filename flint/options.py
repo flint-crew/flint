@@ -82,8 +82,6 @@ class SubtractFieldOptions(BaseOptions):
 
     wsclean_container: Path
     """Path to the container with wsclean"""
-    yandasoft_container: Path | None = None
-    """Path to the container with yandasoft. Needed unless the strategy co-adds with patchwork"""
     subtract_model_data: bool = False
     """Subtract the MODEL_DATA column from the nominated data column"""
     data_column: str = "CORRECTED_DATA"
@@ -94,12 +92,10 @@ class SubtractFieldOptions(BaseOptions):
     """Path to a FLINT imaging yaml file that contains settings to use throughout imaging"""
     holofile: Path | None = None
     """Path to the holography FITS cube that will be used when co-adding beams"""
-    linmos_residuals: bool = False
-    """Linmos the cleaning residuals together into a field image"""
     cube_beam_cutoff: float = 150
     """Cutoff in arcseconds to use when calculating the common beam each cube channel is convolved to"""
     pb_cutoff: float = 0.1
-    """Primary beam attenuation cutoff to use during linmos"""
+    """A beam only contributes to a mosaic where its primary beam is at least this"""
     attempt_subtract: bool = False
     """Attempt to subtract the model column from the nominated data column"""
     subtract_data_column: str = "DATA"
@@ -119,7 +115,7 @@ class SubtractFieldOptions(BaseOptions):
     max_intervals: int = 500
     """The maximum number of scans/channels to consider"""
     max_intervals_in_flight: int = 128
-    """The most scans/channels being imaged and linmos'd at once"""
+    """The most scans/channels being imaged and mosaicked at once"""
     max_failed_intervals: int = 10
     """The most scans/channels that may fail and be left out of the cube before the flow fails"""
 
@@ -147,8 +143,6 @@ class FieldOptions(BaseOptions):
     """The expected number of measurement set files to find"""
     wsclean_container: Path | None = None
     """Path to the singularity wsclean container"""
-    yandasoft_container: Path | None = None
-    """Path to the singularity yandasoft container"""
     potato_container: Path | None = None
     """Path to the singularity potato peel container"""
     holofile: Path | None = None
@@ -168,15 +162,13 @@ class FieldOptions(BaseOptions):
     reference_catalogue_directory: Path | None = None
     """Path to the directory container the reference catalogues, used to generate validation plots"""
     linmos_residuals: bool = False
-    """Linmos the cleaning residuals together into a field image"""
+    """Mosaic the cleaning residuals into a field image as well"""
     mfs_beam_cutoff: float = 150
     """Cutoff in arcseconds to use when calculating the common beam the MFS images are convolved to"""
     cube_beam_cutoff: float = 150
     """Cutoff in arcseconds to use when calculating the common beam each cube channel is convolved to"""
-    fixed_beam_shape: tuple[float, float, float] | None = None
-    """Specify the final beamsize of linmos field images in (arcsec, arcsec, deg)"""
     pb_cutoff: float = 0.1
-    """Primary beam attenuation cutoff to use during linmos"""
+    """A beam only contributes to a mosaic where its primary beam is at least this"""
     use_preflagger: bool = False
     """Whether to apply (or search for solutions with) bandpass solutions that have gone through the preflagging operations"""
     use_smoothed: bool = False
@@ -228,8 +220,6 @@ class PolFieldOptions(BaseOptions):
     """The expected number of measurement set files to find"""
     wsclean_container: Path | None = None
     """Path to the singularity wsclean container"""
-    yandasoft_container: Path | None = None
-    """Path to the singularity yandasoft container"""
     casa_container: Path | None = None
     """Path to the singularity CASA container"""
     holofile: Path | None = None
@@ -239,13 +229,13 @@ class PolFieldOptions(BaseOptions):
     cube_beam_cutoff: float = 150
     """Cutoff in arcseconds to use when calculating the common beam each cube channel is convolved to"""
     fixed_beam_shape: tuple[float, float, float] | None = None
-    """Specify the final beamsize of linmos field images in (arcsec, arcsec, deg)"""
+    """Specify the final beamsize of the mosaics in (arcsec, arcsec, deg)"""
     total_resolution_cubes: bool = False
     """Also write cubes at one beam covering the whole band, which RM synthesis needs"""
     compress_cubes: bool | None = None
     """Overrides the strategy ``fitscube`` compress setting. None honours the strategy"""
     pb_cutoff: float = 0.1
-    """Primary beam attenuation cutoff to use during linmos"""
+    """A beam only contributes to a mosaic where its primary beam is at least this"""
     bane_noise: bool = False
     """Measure a background and RMS cube off the co-added planes with BANE. Parameters come from the strategy's ``fftbane`` mode. Independent of ``RMSynthFieldOptions.bane_noise``"""
     imaging_strategy: Path | None = None
@@ -275,7 +265,7 @@ class FFTBANEOptions(BaseOptions):
     seed: int = 1234
     """Seeds the noise clipped pixels are filled with, so a rerun reproduces the maps"""
     invalidate_zeros: bool = True
-    """Treat pixels of exactly 0.0 as blank, as ``FitsCubeOptions.invalidate_zeros`` does. linmos fills outside its primary beam cutoff with zeros, not nans"""
+    """Treat pixels of exactly 0.0 as blank, as ``FitsCubeOptions.invalidate_zeros`` does"""
     kernel: Literal["gaussian", "tophat"] = "gaussian"
     """Shape of the smoothing kernel, sized by ``box_size``. ``tophat`` is a disc, the closest to the container BANE's box, and is what ``BANEOptions.flint_use_fft`` uses"""
 
@@ -342,7 +332,7 @@ class CubesForRMSynth(_CubesForRMSynth):
 
 
 class WeightCubesForRMSynth(_CubesForRMSynth):
-    """Inverse variance, 1/sigma**2, as linmos writes it"""
+    """Inverse variance, 1/sigma**2, as the mosaic weights are"""
 
     kind: Literal["weight"] = "weight"
     """Union discriminator"""
@@ -517,7 +507,7 @@ class SpiceFieldOptions(BaseOptions):
     cubes: list[Path] = []
     """Stokes image cubes to trim and compress. Computed by the racs-all flow, so required only when running this pipeline standalone"""
     weight_cubes: list[Path] = []
-    """Ancillary cubes to trim and compress alongside ``cubes``, spiced with the same boxes so they stay on a matching grid: the LINMOS weight cubes, and the BANE background/RMS cubes when the polarisation stage made them. Computed by the racs-all flow"""
+    """Ancillary cubes to trim and compress alongside ``cubes``, spiced with the same boxes so they stay on a matching grid: the mosaic weight cubes, and the BANE background/RMS cubes when the polarisation stage made them. Computed by the racs-all flow"""
     reference_image: Path | None = None
     """A 2D MFS image whose WCS/shape sources the source-finding boxes. Required only when catalogue is not set (built-in aegean source finding)"""
     catalogue: Path | None = None
@@ -558,8 +548,6 @@ class RACSAllOptions(BaseOptions):
     """The expected number of measurement set files to find"""
     wsclean_container: Path | None = None
     """Path to the singularity wsclean container"""
-    yandasoft_container: Path | None = None
-    """Path to the singularity yandasoft container"""
     potato_container: Path | None = None
     """Path to the singularity potato peel container"""
     low_holofile: Path | None = None
@@ -579,13 +567,13 @@ class RACSAllOptions(BaseOptions):
     reference_catalogue_directory: Path | None = None
     """Path to the directory container the reference catalogues, used to generate validation plots"""
     linmos_residuals: bool = False
-    """Linmos the cleaning residuals together into a field image"""
+    """Mosaic the cleaning residuals into a field image as well"""
     mfs_beam_cutoff: float = 150
     """Cutoff in arcseconds to use when calculating the common beam the MFS images are convolved to"""
     cube_beam_cutoff: float = 150
     """Cutoff in arcseconds to use when calculating the common beam each cube channel is convolved to"""
     pb_cutoff: float = 0.1
-    """Primary beam attenuation cutoff to use during linmos"""
+    """A beam only contributes to a mosaic where its primary beam is at least this"""
     use_beam_masks: bool = False
     """Construct beam masks from MFS images to use for the next round of imaging. """
     imaging_strategy: Path | None = None

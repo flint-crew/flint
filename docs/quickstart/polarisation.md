@@ -35,7 +35,7 @@ polarisation:
 
 The restoring beam of an ASKAP image varies across the footprint and with
 frequency, so the per-beam channel images have to be brought to a common
-resolution before `linmos` co-adds them. `flint` does this in the 'natural'
+resolution before they are co-added. `flint` does this in the 'natural'
 sense of [`RACS-tools`](https://github.com/AlecThomson/RACS-tools): one common
 beam is solved **per channel** and the cube keeps its frequency-dependent
 resolution, rather than every channel being dragged out to the coarsest beam in
@@ -60,23 +60,18 @@ Three options steer this:
 
 ## Mosaicking
 
-The convolved beam images are co-added with yandasoft `linmos` by default.
-Naming a `patchwork` mode in the `polarisation` section of the strategy file
-co-adds them with [patchwork](https://github.com/flint-crew/patchwork) instead
-(see [configuration](../config.md)):
+The convolved beam images are co-added with
+[patchwork](https://github.com/flint-crew/patchwork). A `patchwork` section
+under `polarisation` in the strategy file sets how (see
+[configuration](../config.md)).
 
-```yaml
-polarisation:
-  patchwork: {}
-```
-
-The difference matters for Stokes Q and U. Those of every beam image are
-referenced to north at the boresight of the observation, where the dish
-pointed, not to north at each pixel as the IAU convention asks. `linmos` co-adds
-them as they are, which is increasingly wrong towards the celestial pole.
-patchwork rotates them to north at each pixel and records `POLFRAME = 'NORTH'`
-in their headers. It reads the boresight from the `FIELD_OLD` table that FixMS
-leaves in each measurement set, and refuses to co-add Q and U without it.
+The Stokes Q and U of every beam image are referenced to north at the boresight
+of the observation, where the dish pointed, not to north at each pixel as the
+IAU convention asks. Co-added as they are, they are increasingly wrong towards
+the celestial pole. patchwork rotates them to north at each pixel and records
+`POLFRAME = 'NORTH'` in their headers. It reads the boresight from the
+`FIELD_OLD` table that FixMS leaves in each measurement set, and the flow
+refuses to image Q and U without it.
 
 ## Spectro-polarimetric imaging in WSClean
 

@@ -469,7 +469,7 @@ def robust_bane(
 
     nan_mask = ~np.isfinite(image)
     if fft_bane_options.invalidate_zeros:
-        # linmos fills beyond its primary beam cutoff with zeros, not NaNs
+        # Mosaics made by linmos are padded with zeros, not NaNs
         nan_mask |= image == 0.0
 
     if nan_mask.all():

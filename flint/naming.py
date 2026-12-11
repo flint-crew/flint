@@ -947,40 +947,27 @@ def create_aegean_names(base_output: str) -> AegeanNames:
 
 
 class LinmosNames(NamedTuple):
-    """Creates expected output names for the yandasoft linmos task."""
+    """The names of a mosaic and its weight"""
 
     image_fits: Path
     """Path to the final fits co-added image"""
     weight_fits: Path
     """Path to the weights fits image created when co-adding images"""
-    parset_output_path: Path
-    """Path to the output parset generated"""
 
 
-def create_linmos_names(
-    name_prefix: str | Path, parset_output_path: Path | None = None
-) -> LinmosNames:
-    """This creates the names that would be output but the yandasoft
-    linmos task. It returns the names for the linmos and weight maps
-    that linmos would create. These names will have the .fits extension
-    with them, but be aware that when the linmos parset if created
-    these are omitted.
+def create_linmos_names(name_prefix: str | Path) -> LinmosNames:
+    """The names a mosaic and its weight are written under.
 
     Args:
-        name_prefix (str | Path): The prefix of the filename that will be used to create the linmos and weight file names.
+        name_prefix (str | Path): The prefix of the file names
 
     Returns:
         LinmosNames: Collection of expected filenames
     """
-    name_prefix = str(name_prefix) if isinstance(name_prefix, Path) else name_prefix
-
-    logger.info(f"Linmos name prefix is: {name_prefix}")
+    logger.info(f"Mosaic name prefix is: {name_prefix}")
     return LinmosNames(
         image_fits=Path(f"{name_prefix}.linmos.fits"),
         weight_fits=Path(f"{name_prefix}.weight.fits"),
-        parset_output_path=Path(f"{name_prefix}_parset.txt")
-        if parset_output_path is None
-        else parset_output_path,
     )
 
 
@@ -988,7 +975,7 @@ def create_linmos_base_path(
     input_images: list[Path],
     additional_suffixes: str | None = None,
 ) -> Path:
-    """Create the base path of a ``yandasoft linmos`` given a set of input images.
+    """Create the base path of a mosaic given a set of input images.
     The default operation is to form the name from the common processed name fields
     amount all of the input images.
 
@@ -999,7 +986,7 @@ def create_linmos_base_path(
 
 
     Returns:
-        Path: The full path of the parset file
+        Path: The base path of the mosaic
     """
 
     # Unless something has been specified, we make it up

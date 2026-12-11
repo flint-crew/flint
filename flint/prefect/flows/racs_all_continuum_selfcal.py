@@ -26,7 +26,6 @@ from prefect.states import State
 from flint.catalogue import verify_reference_catalogues
 from flint.configuration import (
     Strategy,
-    get_mosaic_mode,
     get_options_from_strategy,
     get_patchwork_options,
     get_selfcal_mode_for_round,
@@ -155,16 +154,6 @@ def _check_racs_all_options(racs_all_options: RACSAllOptions) -> None:
         raise ValueError(
             "casa_container needs to be set to preprocess CASDA measurement sets"
         )
-    if racs_all_options.coadd_cubes and not racs_all_options.yandasoft_container:
-        cube_mosaic_mode = get_mosaic_mode(
-            strategy=racs_all_options.imaging_strategy,
-            operation="selfcal",
-            round_info=racs_all_options.rounds,
-        )
-        if cube_mosaic_mode == "linmos":
-            raise ValueError(
-                "Unable to create linmos cubes without a yandasoft container"
-            )
     min_valid_fraction = racs_all_options.min_channel_valid_fraction
     if min_valid_fraction is not None and not 0 < min_valid_fraction <= 1:
         raise ValueError(
@@ -718,15 +707,7 @@ def process_racs_all_continuum(
     # Taken before source finding updates the summary, so the cubes do not wait on it
     cube_field_summary = field_summary
 
-    # A round is co-added by patchwork if the strategy names it, and otherwise
-    # by linmos if there is a yandasoft container to run it in
     for selfcal_round, final_beam_imaging_results in imaging_results.items():
-        patchwork_options = get_patchwork_options(
-            strategy=strategy, operation="selfcal", round_info=selfcal_round
-        )
-        if patchwork_options is None and not racs_all_options.yandasoft_container:
-            continue
-
         additional_linmos_suffix = (
             "noselfcal" if selfcal_round == 0 else f"round{selfcal_round}"
         )
@@ -739,8 +720,10 @@ def process_racs_all_continuum(
             field_options=racs_all_options,
             field_summary=field_summary,
             additional_linmos_suffix_str=additional_linmos_suffix,
-            holofile=holography_path,  # indicate in output linmos name no selfcal
-            patchwork_options=patchwork_options,
+            holofile=holography_path,
+            patchwork_options=get_patchwork_options(
+                strategy=strategy, operation="selfcal", round_info=selfcal_round
+            ),
         )
         logger.info(f"Self-cal round {selfcal_round}, number of parsets {len(parsets)}")
         terminal_futures.extend(parsets)

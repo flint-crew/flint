@@ -282,7 +282,6 @@ def set_cube_beam(cube: Path, beam_shape: BeamShape) -> Path:
 
 def rotate_cube(output_cube_path: str | Path, inplace: bool = True) -> Path:
     """Rotate the FITS cube axes to a shape of (chan, pol, dec, ra)
-    # which is what yandasoft linmos tasks expect.
 
     Args:
         output_cube_path (str | Path): Path to the FITS cube to rotate.

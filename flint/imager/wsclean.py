@@ -2,9 +2,7 @@
 
 Some notes around the file naming.
 
-A certain filenaming scheme is required for FITS files to perform leakage correction
-when co-adding them together in the yandasoft linmos application. The stokes field
-needs to be encoded as ``.i.``. For example:
+The stokes field of a FITS file is encoded as ``.i.``. For example:
 
     >>> `SB1234.RACS_0123+43.beam01.i.image.fits`
 

@@ -381,7 +381,7 @@ def get_parser() -> ArgumentParser:
         type=str,
         choices=("weight", "noise"),
         default=None,
-        help="Whether --error-cubes are linmos weights (an inverse variance) or a "
+        help="Whether --error-cubes are mosaic weights (an inverse variance) or a "
         "noise (a sigma). Required with --error-cubes: reading one as the other "
         "inverts the error by 1/sigma**2.",
     )

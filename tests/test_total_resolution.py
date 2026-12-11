@@ -17,8 +17,7 @@ from prefect import flow, task
 from prefect.logging import disable_run_logger
 from prefect.testing.utilities import prefect_test_harness
 
-from flint.coadd.linmos import LinmosOptions, LinmosResult
-from flint.coadd.patchwork import PatchworkOptions
+from flint.coadd.patchwork import MosaicResult, PatchworkOptions
 from flint.convol import (
     BeamShape,
     common_beam_from_beam_shapes,
@@ -32,7 +31,6 @@ from flint.options import FFTBANEOptions, FitsCubeOptions
 from flint.prefect.common.imaging import (
     _resolution_suffix,
     convolve_channel_groups_to_natural_resolution,
-    linmos_channel_groups_to_cubes,
     linmos_stokes_channel_groups_to_cubes,
     task_common_beam_from_beam_shapes,
 )
@@ -256,7 +254,8 @@ def test_image_cubes_wait_for_every_reader_of_their_planes(
     finished with them"""
     submitted = _fake_submits(
         monkeypatch,
-        "task_linmos_images",
+        "task_patchwork_stokes_images",
+        "task_getitem",
         "task_getattr",
         "task_bane_fits_image",
         "task_convolve_plane_to_beam",
@@ -264,14 +263,16 @@ def test_image_cubes_wait_for_every_reader_of_their_planes(
         "task_combine_images_to_cube",
     )
 
-    cubes = linmos_channel_groups_to_cubes(
-        channel_groups=[[Path("ch0.beam00.fits")], [Path("ch1.beam00.fits")]],
-        container=Path("yandasoft.sif"),
-        linmos_options=LinmosOptions(),
+    cubes = linmos_stokes_channel_groups_to_cubes(
+        stokes_channel_groups={
+            "i": [[Path("ch0.beam00.fits")], [Path("ch1.beam00.fits")]]
+        },
+        patchwork_options=PatchworkOptions(),
+        pb_cutoff=0.1,
         fitscube_options=FitsCubeOptions(bounding_box=False),
         fft_bane_options=FFTBANEOptions(),
         total_beam_shape=BeamShape(bmaj_arcsec=20.0, bmin_arcsec=20.0, bpa_deg=0.0),
-    )
+    )["i"]
 
     total_planes = {s for s in submitted if s.task == "task_convolve_plane_to_beam"}
     bane = [s for s in submitted if s.task == "task_bane_fits_image"]
@@ -296,7 +297,8 @@ def _submitted_for_two_stokes(
     """Everything submitted to cube a single channel of Stokes I and Q"""
     submitted = _fake_submits(
         monkeypatch,
-        "task_linmos_images",
+        "task_patchwork_stokes_images",
+        "task_getitem",
         "task_getattr",
         "task_create_name_from_common_fields",
         "task_get_common_bounding_box",
@@ -308,8 +310,8 @@ def _submitted_for_two_stokes(
             "i": [[Path("i.ch0.beam00.fits")]],
             "q": [[Path("q.ch0.beam00.fits")]],
         },
-        container=Path("yandasoft.sif"),
-        linmos_options=LinmosOptions(),
+        patchwork_options=PatchworkOptions(),
+        pb_cutoff=0.1,
         fitscube_options=FitsCubeOptions(bounding_box=bounding_box),
     )
     return submitted
@@ -348,20 +350,20 @@ def test_no_box_is_found_when_stokes_cubes_are_not_trimmed(
 
 
 @task
-def _linmos_as_first_image(image_list: list[Path], **_: Any) -> LinmosResult:
-    """Stands in for linmos: the mosaic and its weight are the first beam image"""
-    beam_image = image_list[0]
-    stem = beam_image.name.replace(".beam00", "").removesuffix(".image.fits")
-    mosaic = beam_image.with_name(f"{stem}.pol.linmos.fits")
-    weight = beam_image.with_name(f"{stem}.pol.weight.fits")
-    shutil.copy(beam_image, mosaic)
-    shutil.copy(beam_image, weight)
-    return LinmosResult(
-        cmd="linmos",
-        parset=beam_image.with_name(f"{stem}.parset"),
-        image_fits=mosaic,
-        weight_fits=weight,
-    )
+def _mosaics_as_first_images(
+    stokes_images: dict[str, list[Path]], **_: Any
+) -> dict[str, MosaicResult]:
+    """Stands in for patchwork: each mosaic and its weight are the first beam image"""
+    mosaics = {}
+    for stokes, image_list in stokes_images.items():
+        beam_image = image_list[0]
+        stem = beam_image.name.replace(".beam00", "").removesuffix(".image.fits")
+        mosaic = beam_image.with_name(f"{stem}.pol.linmos.fits")
+        weight = beam_image.with_name(f"{stem}.pol.weight.fits")
+        shutil.copy(beam_image, mosaic)
+        shutil.copy(beam_image, weight)
+        mosaics[stokes] = MosaicResult(image_fits=mosaic, weight_fits=weight)
+    return mosaics
 
 
 def test_every_stokes_is_cubed_on_one_pixel_grid(
@@ -385,15 +387,16 @@ def test_every_stokes_is_cubed_on_one_pixel_grid(
         for stokes, nan_border in {"i": 1, "q": 2}.items()
     }
     monkeypatch.setattr(
-        "flint.prefect.common.imaging.task_linmos_images", _linmos_as_first_image
+        "flint.prefect.common.imaging.task_patchwork_stokes_images",
+        _mosaics_as_first_images,
     )
 
     @flow
     def _cube() -> dict[str, list[Path]]:
         stokes_cubes = linmos_stokes_channel_groups_to_cubes(
             stokes_channel_groups=stokes_channel_groups,
-            container=Path("yandasoft.sif"),
-            linmos_options=LinmosOptions(),
+            patchwork_options=PatchworkOptions(),
+            pb_cutoff=0.1,
             fitscube_options=FitsCubeOptions(invalidate_zeros=False),
             suffix_str="pol",
         )
@@ -418,14 +421,13 @@ def test_every_stokes_is_cubed_on_one_pixel_grid(
     assert np.all(np.isnan(q_image)), "Stokes Q is padded out to the Stokes I box"
 
 
-def test_patchwork_mosaics_every_stokes_of_a_channel_in_one_task(
+def test_every_stokes_of_a_channel_is_mosaicked_in_one_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Q and U are only rotated when mosaicked together, so with patchwork a
-    channel's Stokes share one task, and linmos is never called"""
+    """Q and U are only rotated when mosaicked together, so a channel's Stokes
+    share one task"""
     submitted = _fake_submits(
         monkeypatch,
-        "task_linmos_images",
         "task_patchwork_stokes_images",
         "task_getitem",
         "task_getattr",
@@ -438,13 +440,11 @@ def test_patchwork_mosaics_every_stokes_of_a_channel_in_one_task(
             "q": [[Path("q.ch0.beam00.fits")], [Path("q.ch1.beam00.fits")]],
             "u": [[Path("u.ch0.beam00.fits")], [Path("u.ch1.beam00.fits")]],
         },
-        container=None,
-        linmos_options=LinmosOptions(cutoff=0.2),
-        fitscube_options=FitsCubeOptions(bounding_box=False),
         patchwork_options=PatchworkOptions(),
+        pb_cutoff=0.2,
+        fitscube_options=FitsCubeOptions(bounding_box=False),
     )
 
-    assert not [s for s in submitted if s.task == "task_linmos_images"]
     mosaics = [s for s in submitted if s.task == "task_patchwork_stokes_images"]
     assert [mosaic.kwargs["stokes_images"] for mosaic in mosaics] == [
         {"q": [Path("q.ch0.beam00.fits")], "u": [Path("u.ch0.beam00.fits")]},
@@ -462,8 +462,8 @@ def test_patchwork_mosaics_every_stokes_of_a_channel_in_one_task(
 
 
 def test_patchwork_cubes_every_stokes_on_one_pixel_grid(tmp_path: Path) -> None:
-    """Real patchwork mosaics of each channel stack into cubes of one shape for
-    every Stokes, with nothing standing in for the mosaicker"""
+    """Real mosaics of each channel stack into cubes of one shape for every
+    Stokes, with nothing standing in for patchwork"""
     stokes_channel_groups = {
         stokes: [
             beam_images(
@@ -478,8 +478,8 @@ def test_patchwork_cubes_every_stokes_on_one_pixel_grid(tmp_path: Path) -> None:
     def _cube() -> dict[str, list[Path]]:
         stokes_cubes = linmos_stokes_channel_groups_to_cubes(
             stokes_channel_groups=stokes_channel_groups,
-            container=None,
-            linmos_options=LinmosOptions(),
+            patchwork_options=PatchworkOptions(backend="numpy"),
+            pb_cutoff=0.1,
             fitscube_options=FitsCubeOptions(),
             field_summary=FieldSummary(
                 sbid="1234",
@@ -488,7 +488,6 @@ def test_patchwork_cubes_every_stokes_on_one_pixel_grid(tmp_path: Path) -> None:
                 boresight=BORESIGHT,
             ),
             suffix_str="pol",
-            patchwork_options=PatchworkOptions(backend="numpy"),
         )
         return {
             stokes: [cube.result() for cube in cubes.futures]

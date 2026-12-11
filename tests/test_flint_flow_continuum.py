@@ -83,8 +83,9 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
             path=get_selfcal_ms_name(in_ms_path=ms.path, selfcal_round=selfcal_round)
         )
 
-    def linmos(**_: Any) -> list[Any]:
+    def linmos(**kwargs: Any) -> list[Any]:
         submitted.append("linmos")
+        calls.setdefault("convol_linmos", []).append(kwargs)
         return [fake("linmos_images", returns="parset").submit()]
 
     def remove_planes(**_: Any) -> None:
@@ -119,10 +120,12 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
                     1: {"dp3ddecal": {"mode": "diagonal"}},
                     2: {"gaincal": {}},
                 },
-                "stokesv": {},
+                "stokesv": {"patchwork": {}},
             }
         )
     )
+    holofile = tmp_path / "holography.fits"
+    holofile.touch()
     wsclean_task = fake(
         "wsclean", returns=lambda in_ms, **_: FakeResult(MS.cast(in_ms))
     )
@@ -163,13 +166,13 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
         wsclean_container=container,
         casa_container=container,
         calibrate_container=container,
-        yandasoft_container=container,
         aegean_container=container,
         run_aegean=True,
         use_beam_masks=True,
         reference_catalogue_directory=tmp_path,
         run_skymodel_calibration=True,
         stokes_v_imaging=True,
+        holofile=holofile,
         zip_ms=True,
         coadd_cubes=True,
         sbid_archive_path=tmp_path / "archive",
@@ -223,6 +226,10 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
     ]
     assert {call["in_ms"].ms.path.name for call in stokes_v} == beam_names(".round2.ms")
     assert names("zip", "in_item") == beam_names(".round2.ms")
+    # patchwork removes the Stokes-V leakage with the final Stokes-I images
+    *round_mosaics, stokes_v_mosaic = calls["convol_linmos"]
+    assert stokes_v_mosaic["patchwork_options"] is not None
+    assert stokes_v_mosaic["stokes_i_results"] is round_mosaics[-1]["wsclean_results"]
 
     (field_summary_call,) = calls["field_summary"]
     assert field_summary_call["mss"] is None
@@ -231,6 +238,38 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
         (call["round"], call["linmos_command"])
         for call in calls["update_field_summary"]
     } == {(None, "parset"), (2, "parset")}
+
+
+def test_check_field_options_stokes_v_grid(tmp_path) -> None:
+    """With a holography cube the Stokes-I leakage is removed from Stokes-V,
+    which needs the two imaged on one grid"""
+    holofile = tmp_path / "holography.fits"
+    holofile.touch()
+    strategy = tmp_path / "strategy.yaml"
+    raw_mss = [MS(path=Path("2022-04-14_100122_0.ms"))]
+
+    def check(stokesv: dict[str, Any]) -> None:
+        strategy.write_text(
+            yaml.dump(
+                {
+                    "version": FORMAT_VERSION,
+                    "defaults": {},
+                    "selfcal": {0: {"wsclean": {"size": 6000}}},
+                    "stokesv": stokesv,
+                }
+            )
+        )
+        field_options = FieldOptions(
+            rounds=0,
+            stokes_v_imaging=True,
+            holofile=holofile,
+            imaging_strategy=strategy,
+        )
+        _check_field_options(field_options=field_options, science_mss=raw_mss)
+
+    check({"wsclean": {"size": 6000}})
+    with pytest.raises(ValueError, match="different grid"):
+        check({"wsclean": {"size": 4000}})
 
 
 def test_check_field_options_skymodel_requirements(tmp_path, monkeypatch) -> None:

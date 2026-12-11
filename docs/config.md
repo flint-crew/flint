@@ -95,7 +95,7 @@ self-calibration then absorbs the difference into the antenna gains. With
 `pol: xx,yy` each correlation is predicted from its own model.
 
 - The Stokes I images are named exactly as a `pol: i` run names them, so every
-  later stage (cubing, convolution, linmos, source finding) is unchanged. The
+  later stage (cubing, convolution, mosaicking, source finding) is unchanged. The
   XX and YY images are deleted once Stokes I is formed. Set
   `flint_keep_linear_images: true` to keep them, for example to inspect the
   beam's ellipticity.
@@ -200,22 +200,19 @@ cube, it is ignored and a warning is logged.
 
 ### `patchwork`
 
-Beam images are co-added with yandasoft `linmos` unless an operation names a
-`patchwork` mode, in which case
-[patchwork](https://github.com/flint-crew/patchwork) co-adds them and no
-yandasoft container is needed. As with the self-calibration solvers, only the
-operation's own section decides this: an entry under `defaults` sets option
-values, but does not switch the mosaicker.
-
-It is named directly under `polarisation`, `stokesv` or `subtractcube`, or
-under a round of `selfcal`. A strategy that names it anywhere else is rejected:
+Beam images are co-added into mosaics by
+[patchwork](https://github.com/flint-crew/patchwork). A `patchwork` section
+sets how it does so. Under `defaults` it applies to every mosaic, and an
+operation's own section overrides it:
 
 ```yaml
+defaults:
+  patchwork:
+    holography_scale: stored
 selfcal:
-  0:
-    patchwork: {}
   1:
-    patchwork: {}
+    patchwork:
+      kernel: linear
 stokesv:
   patchwork: {}
 subtractcube:
@@ -224,21 +221,24 @@ polarisation:
   patchwork: {}
 ```
 
-Each self-calibration round chooses for itself, so a round that does not name
-it is co-added with `linmos`. Rounds past the last one listed follow the last,
-and the continuum cube follows the final round.
+It is named directly under `defaults`, `polarisation`, `stokesv` or
+`subtractcube`, or under a round of `selfcal`. A strategy that names it
+anywhere else is rejected. Each self-calibration round reads its own section.
+Rounds past the last one listed follow the last, and the continuum cube follows
+the final round.
 
 patchwork co-adds every Stokes of a polarisation channel together, and rotates
 Q and U to north at each pixel as it does (see
-[polarisation imaging](quickstart/polarisation.md)). The mosaics and cubes keep
-the names `linmos` would give them.
+[polarisation imaging](quickstart/polarisation.md)). Mosaics are named
+`<name>.linmos.fits`, with their weights in `<name>.weight.fits`.
 
-Under `stokesv` patchwork does not yet remove the leakage of Stokes I into
-Stokes V, which `linmos` does when given a holography cube.
+Under `stokesv`, given a holography cube, patchwork removes the leakage of
+Stokes I into Stokes V with the final round's Stokes I images. The two are
+convolved to one common beam, and must be imaged on the same grid.
 
-A patchwork mosaic is slightly brighter than a `linmos` one, as it scales each
-holography beam to 1 at its centre. Set `holography_scale: stored` to use the
-beams as `linmos` does when comparing the two.
+Each holography beam is scaled to 1 at its centre. Set
+`holography_scale: stored` to use the beams as the cube stores them, which is
+what yandasoft `linmos` does, when comparing with its mosaics.
 
 ### `archive`
 

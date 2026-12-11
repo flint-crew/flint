@@ -22,7 +22,6 @@ from astropy.time import Time
 from astropy.utils.iers import conf
 from capn_crunch import BaseOptions
 
-from flint.coadd.linmos import LinmosResult
 from flint.coadd.patchwork import MosaicResult
 from flint.coadd.utils import check_shared_pointing
 from flint.imager.wsclean import WSCleanResult
@@ -90,7 +89,7 @@ class FieldSummary(BaseOptions):
     beam_summaries: list[BeamSummary] | None = None
     """Summary information from each beam. Contains MSSummary, ImageSet and other information."""
     linmos_image: Path | None = None
-    """The path to the linmos image of all beams"""
+    """The path to the mosaic of all beams"""
     pol_axis: float | None = None
     """The orientation of the ASKAP third-axis in radians. """
     boresight: SkyCoord | None = None
@@ -193,20 +192,19 @@ def add_rms_information(
 
 
 def add_linmos_fits_image(
-    field_summary: FieldSummary, linmos_command: LinmosResult | MosaicResult
+    field_summary: FieldSummary, linmos_command: MosaicResult
 ) -> FieldSummary:
-    """Extract the path of the linmos fits image from the LinmosResult
-    the co-added the field
+    """Record the mosaic of a field in its summary
 
     Args:
         field_summary (FieldSummary): Existing field summary to update
-        linmos_command (LinmosResult | MosaicResult): The completed linmos command, or patchwork mosaic, that coadded a field
+        linmos_command (MosaicResult): The mosaic of the field
 
     Returns:
-        FieldSummary: The updated field summary object with the linmos fits image added
+        FieldSummary: The updated field summary object with the mosaic added
     """
-    assert isinstance(linmos_command, (LinmosResult, MosaicResult)), (
-        f"{linmos_command=} is type {type(linmos_command)}, expected LinmosResult or MosaicResult"
+    assert isinstance(linmos_command, MosaicResult), (
+        f"{linmos_command=} is type {type(linmos_command)}, expected MosaicResult"
     )
 
     image_fits = linmos_command.image_fits
@@ -219,7 +217,7 @@ def update_field_summary(
     field_summary: FieldSummary,
     aegean_outputs: AegeanOutputs | None = None,
     mss: list[MS] | None = None,
-    linmos_command: LinmosResult | MosaicResult | None = None,
+    linmos_command: MosaicResult | None = None,
     **kwargs,
 ) -> FieldSummary:
     """Update an existing `FieldSummary` instance with additional information.
@@ -231,7 +229,7 @@ def update_field_summary(
         field_summary (FieldSummary): Field summary object to update
         aegean_outputs (Optional[AegeanOutputs], optional): Will add RMS and aegean related properties. Defaults to None.
         mss (Optional[Collection[MS]], optionals): Set of measurement sets to describe
-        linmos_command (LinmosResult | MosaicResult | None, optional): The linmos command, or patchwork mosaic, created when co-adding all beam images together
+        linmos_command (MosaicResult | None, optional): The mosaic created when co-adding all beam images together
 
     Returns:
         FieldSummary: An updated field summary objects
@@ -275,7 +273,7 @@ def create_field_summary(
     Args:
         mss (Union[MS, Path | None, optional]): Set of measurement sets to describe/ The first will be used to set information will be pulled from. If ``None`` information is drawn from ``ms_summaries``. Defaults to None.
         cal_sbid_path (Optional[Path], optional): Path to an example of a bandpass measurement set. Defaults to None.
-        holography_path (Optional[Path], optional): The holography fits cube used (or will be) to linmos. Defaults to None.
+        holography_path (Optional[Path], optional): The holography fits cube used (or will be) to mosaic. Defaults to None.
         aegean_outputs (Optional[AegeanOutputs], optional): Should RMS / source information be added to the instance. Defaults to None.
         ms_summaries (list[MSSummary] | None, optional): Pre-computed MSSummary objects for each of the input mss. Defaults to None.
         summarise_mss (bool, optional): Attach a summary of each measurement set, which reads all of its flags, and the field centre worked out from them. Without it the summary still holds the third-axis angle and boresight. Defaults to True.

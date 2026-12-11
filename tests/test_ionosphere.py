@@ -191,6 +191,8 @@ def test_pol_flow_passes_ionex_source(ms_example: Path, tmp_path: Path, monkeypa
     strategy = get_packaged_resource_path(
         package="flint.data.tests", filename="test_config_pol.yaml"
     )
+    # Q and U are imaged, which needs the boresight that FixMS keeps in FIELD_OLD
+    shutil.copytree(ms_example / "FIELD", ms_example / "FIELD_OLD")
     with prefect_test_harness(), disable_run_logger():
         process_science_fields_pol(
             flint_ms_directory=tmp_path,
@@ -199,7 +201,6 @@ def test_pol_flow_passes_ionex_source(ms_example: Path, tmp_path: Path, monkeypa
                 ionex_directory=tmp_path,
                 ionex_server="cddis",
                 ionex_prefix="cod",
-                yandasoft_container=tmp_path / "yandasoft.sif",
             ),
             mss_by_beam=((MS(path=ms_example, column="DATA"),),),
         )

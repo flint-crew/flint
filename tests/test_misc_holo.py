@@ -19,6 +19,7 @@ from flint.misc.holo import (
     FITSCubeInfo,
     FrequencyGrid,
     _get_cube_header,
+    compute_pb_rotation_alpha,
     concatenate_holography,
     construct_frequency_grid,
     construct_spatial_output_wcs,
@@ -54,6 +55,14 @@ def example_cube_fits(tmpdir) -> tuple[Path, ...]:
     assert len(output_cubes) == 3
 
     return tuple(output_cubes)
+
+
+def test_compute_pb_rotation_alpha() -> None:
+    """The holography is taken to be measured at -45 degrees"""
+    assert np.isclose(compute_pb_rotation_alpha(pol_axis=0.0), np.pi / 4)
+    assert np.isclose(compute_pb_rotation_alpha(pol_axis=-np.pi / 4), 0.0)
+    with pytest.raises(AssertionError):
+        compute_pb_rotation_alpha(pol_axis=7.0)
 
 
 def test_map_frequencies_to_channels() -> None:

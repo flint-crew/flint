@@ -70,7 +70,6 @@ def test_config_field_options(tmpdir):
         --calibrate-container /scratch3/gal16b/containers/calibrate.sif
         --flagger-container /scratch3/gal16b/containers/aoflagger.sif
         --wsclean-container /scratch3/projects/spiceracs/singularity_images/wsclean_force_mask.sif
-        --yandasoft-container /scratch3/gal16b/containers/yandasoft.sif
         --cluster-config /scratch3/gal16b/split/petrichor.yaml
         --rounds 2
         --split-path $(pwd)
@@ -116,7 +115,6 @@ def test_create_field_options():
         --calibrate-container /scratch3/gal16b/containers/calibrate.sif
         --flagger-container /scratch3/gal16b/containers/aoflagger.sif
         --wsclean-container /scratch3/projects/spiceracs/singularity_images/wsclean_force_mask.sif
-        --yandasoft-container /scratch3/gal16b/containers/yandasoft.sif
         --cluster-config /scratch3/gal16b/split/petrichor.yaml
         --rounds 2
         --split-path $(pwd)
@@ -134,7 +132,6 @@ def test_create_field_options():
         holofile=args.holofile,
         expected_ms=args.expected_ms,
         wsclean_container=args.wsclean_container,
-        yandasoft_container=args.yandasoft_container,
         rounds=args.rounds,
         zip_ms=args.zip_ms,
         run_aegean=args.run_aegean,
@@ -165,7 +162,6 @@ def test_create_field_options2():
         --calibrate-container /scratch3/gal16b/containers/calibrate.sif
         --flagger-container /scratch3/gal16b/containers/aoflagger.sif
         --wsclean-container /scratch3/projects/spiceracs/singularity_images/wsclean_force_mask.sif
-        --yandasoft-container /scratch3/gal16b/containers/yandasoft.sif
         --cluster-config /scratch3/gal16b/split/petrichor.yaml
         --rounds 2
         --split-path $(pwd)
@@ -182,7 +178,6 @@ def test_create_field_options2():
         holofile=args.holofile,
         expected_ms=args.expected_ms,
         wsclean_container=args.wsclean_container,
-        yandasoft_container=args.yandasoft_container,
         rounds=args.rounds,
         zip_ms=args.zip_ms,
         run_aegean=args.run_aegean,
@@ -213,7 +208,6 @@ def test_create_field_options3():
         --calibrate-container /scratch3/gal16b/containers/calibrate.sif
         --flagger-container /scratch3/gal16b/containers/aoflagger.sif
         --wsclean-container /scratch3/projects/spiceracs/singularity_images/wsclean_force_mask.sif
-        --yandasoft-container /scratch3/gal16b/containers/yandasoft.sif
         --cluster-config /scratch3/gal16b/split/petrichor.yaml
         --rounds 2
         --split-path $(pwd)
@@ -230,7 +224,6 @@ def test_create_field_options3():
         holofile=args.holofile,
         expected_ms=args.expected_ms,
         wsclean_container=args.wsclean_container,
-        yandasoft_container=args.yandasoft_container,
         rounds=args.rounds,
         zip_ms=args.zip_ms,
         run_aegean=args.run_aegean,

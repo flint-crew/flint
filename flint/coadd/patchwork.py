@@ -22,8 +22,8 @@ from patchwork.options import (
 from patchwork.polarisation import STOKES_CODES
 from patchwork.tile import weight_groups
 
-from flint.coadd.linmos import compute_pb_rotation_alpha
 from flint.logging import logger
+from flint.misc.holo import compute_pb_rotation_alpha
 from flint.naming import create_linmos_names
 from flint.utils import remove_files_folders
 
@@ -74,11 +74,12 @@ def patchwork_stokes_images(
     pol_axis: float | None = None,
     boresight: SkyCoord | None = None,
     trim: bool = False,
+    stokes_i_images: Collection[Path] | None = None,
 ) -> dict[str, MosaicResult]:
     """Mosaic the beam images of every Stokes of one channel in a single pass.
 
     Q and U are only rotated when they are mosaicked together, so every Stokes
-    goes in at once. The outputs take the names linmos would give them.
+    goes in at once. The outputs are named as ``create_linmos_names`` has them.
 
     Args:
         stokes_images (Mapping[str, Collection[Path]]): The beam images of each Stokes, keyed 'i', 'q', 'u' or 'v'
@@ -89,6 +90,7 @@ def patchwork_stokes_images(
         pol_axis (float | None, optional): Third-axis orientation of the field in radians, which rotates the holography. Defaults to None.
         boresight (SkyCoord | None, optional): Where the dish pointed, which Q and U are referenced to north at. Defaults to None.
         trim (bool, optional): Trim the mosaic to where the beams contribute. That follows the primary beam, and so the frequency, so it is not for channels that are stacked into a cube. Defaults to False.
+        stokes_i_images (Collection[Path] | None, optional): Stokes I beam images to remove leakage with when Stokes I is not mosaicked, on the grid and at the resolution of the images that are. Defaults to None.
 
     Returns:
         dict[str, MosaicResult]: The mosaic and weight of each Stokes
@@ -122,8 +124,10 @@ def patchwork_stokes_images(
                 (boresight.ra.deg, boresight.dec.deg) if boresight is not None else None
             ),
             output_frame=patchwork_options.output_frame,
-            remove_leakage=(
-                holofile is not None and "i" in stokes_images and len(stokes_images) > 1
+            remove_leakage=holofile is not None
+            and (
+                stokes_i_images is not None
+                or ("i" in stokes_images and len(stokes_images) > 1)
             ),
         ),
     )
@@ -132,7 +136,12 @@ def patchwork_stokes_images(
     beam = _first_usable_beam(images)
     scratch = Path(f"{next(iter(stokes_base_paths.values()))}.patchwork")
     scratch_names = mosaic(
-        images=images, output_base=scratch, options=options, beam=beam, overwrite=True
+        images=images,
+        output_base=scratch,
+        options=options,
+        stokes_i_images=list(stokes_i_images) if stokes_i_images else None,
+        beam=beam,
+        overwrite=True,
     )
 
     if beam is None:

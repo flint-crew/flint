@@ -15,11 +15,12 @@ from astropy.wcs import WCS
 from astropy.wcs.utils import skycoord_to_pixel
 from radio_beam import Beam
 
-from flint.coadd.linmos import BoundingBox, _merge_bound_boxes
 from flint.convol import BeamShape
 from flint.options import SpiceOptions
 from flint.spice import (
+    BoundingBox,
     SkyBoundingBox,
+    _merge_bound_boxes,
     check_cubes_share_shape,
     compress_methods,
     island_sky_boxes,

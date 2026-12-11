@@ -7,6 +7,7 @@ out on the same grid. See ``flint.options.SpiceOptions``.
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,10 +20,63 @@ from astropy.wcs import WCS
 from astropy.wcs.utils import skycoord_to_pixel
 from radio_beam import Beam
 
-from flint.coadd.linmos import BoundingBox, _merge_bound_boxes
 from flint.convol import BeamShape
+from flint.exceptions import ShapeMismatchError
 from flint.logging import logger
 from flint.options import BaseOptions, SpiceOptions
+
+
+class BoundingBox(BaseOptions):
+    """Simple container to represent a bounding box"""
+
+    xmin: int
+    """Minimum x pixel"""
+    xmax: int
+    """Maximum x pixel, exclusive (i.e. slice ready)"""
+    ymin: int
+    """Minimum y pixel"""
+    ymax: int
+    """Maximum y pixel, exclusive (i.e. slice ready)"""
+    original_shape: tuple[int, int]
+    """The original shape of the image. If constructed against a cube this is the shape of a single plane."""
+
+    def clip(self) -> BoundingBox | None:
+        """Clip to ``original_shape``, or None if the box falls entirely off it
+
+        Returns:
+            BoundingBox | None: The clipped box, or None if nothing remains
+        """
+        ny, nx = self.original_shape
+        xmin, xmax = max(0, self.xmin), min(ny, self.xmax)
+        ymin, ymax = max(0, self.ymin), min(nx, self.ymax)
+        if xmin >= xmax or ymin >= ymax:
+            return None
+        return self.with_options(xmin=xmin, xmax=xmax, ymin=ymin, ymax=ymax)
+
+
+def _merge_bound_boxes(bounding_boxes: Collection[BoundingBox]) -> BoundingBox:
+    """Construct the bounding box that encloses all input bounding boxes.
+
+    Args:
+        bounding_boxes (Collection[BoundingBox]): The boxes to merge together
+
+    Returns:
+        BoundingBox: The smallest box containing all inputs
+    """
+    logger.info(f"Merging {len(bounding_boxes)} bounding boxes")
+
+    original_shapes = {bb.original_shape[-2:] for bb in bounding_boxes}
+    if len(original_shapes) > 1:
+        msg = f"Bounding boxes constructed against differing shapes: {original_shapes=}"
+        raise ShapeMismatchError(msg)
+
+    return BoundingBox(
+        xmin=min([bb.xmin for bb in bounding_boxes]),
+        xmax=max([bb.xmax for bb in bounding_boxes]),
+        ymin=min([bb.ymin for bb in bounding_boxes]),
+        ymax=max([bb.ymax for bb in bounding_boxes]),
+        original_shape=original_shapes.pop(),
+    )
 
 
 class SkyBoundingBox(BaseOptions):
@@ -335,7 +389,7 @@ def cube_shape(fits_path: Path) -> tuple[int, ...]:
 
 def check_cubes_share_shape(fits_paths: list[Path]) -> tuple[int, ...]:
     """The shape shared by every cube. Image and weight cubes across all Stokes
-    come off the same linmos grid, so a disagreement means something upstream
+    come off the same mosaic grid, so a disagreement means something upstream
     has gone wrong. Reads headers only.
 
     Args:

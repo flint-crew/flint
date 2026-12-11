@@ -16,7 +16,6 @@ from prefect import flow
 from flint.archive import archive_options_from_strategy, check_archive_prerequisites
 from flint.configuration import (
     POLARISATION_MAPPING,
-    get_mosaic_mode,
     get_options_from_strategy,
     load_strategy_yaml,
 )
@@ -120,21 +119,13 @@ def _check_stage_prerequisites(
             "flagger_container": racs_all_options.flagger_container,
             "casa_container": racs_all_options.casa_container,
             "wsclean_container": racs_all_options.wsclean_container,
-            "yandasoft_container": racs_all_options.yandasoft_container,
             "potato_container": racs_all_options.potato_container,
         }
 
     if not pipeline_options.skip_polarisation:
-        mosaic_mode = get_mosaic_mode(
-            strategy=pol_field_options.imaging_strategy, operation="polarisation"
-        )
-        pol_containers = ["wsclean_container"]
-        if mosaic_mode == "linmos":
-            pol_containers.append("yandasoft_container")
-        for name in pol_containers:
-            if getattr(pol_field_options, name) is None:
-                raise ValueError(f"polarisation stage requires {name}")
-            paths[f"polarisation {name}"] = getattr(pol_field_options, name)
+        if pol_field_options.wsclean_container is None:
+            raise ValueError("polarisation stage requires wsclean_container")
+        paths["polarisation wsclean_container"] = pol_field_options.wsclean_container
 
     if not pipeline_options.skip_spice:
         if spice_field_options.catalogue is None:
@@ -371,7 +362,7 @@ def process_racs_all(
             if pol_result.total_stokes_cubes
             else pol_result.rms_cubes
         )
-        # BANE RMS if the polarisation stage measured it, else the linmos
+        # BANE RMS if the polarisation stage measured it, else the mosaic
         # weights, which describe the co-addition rather than the resolution.
         error_cubes: ErrorCubesForRMSynth = (
             NoiseCubesForRMSynth.from_mapping(rms_cubes)
