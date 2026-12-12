@@ -11,7 +11,6 @@ from prefect import flow, tags
 from prefect.futures import PrefectFuture, wait
 from prefect.states import State
 
-from flint.coadd.linmos import LinmosOptions
 from flint.configuration import (
     POLARISATION_MAPPING,
     Strategy,
@@ -52,7 +51,6 @@ from flint.prefect.common.imaging import (
     task_flatten_mask,
     task_get_channel_images_from_paths,
     task_get_mfs_image_from_paths,
-    task_linmos_images,
     task_patchwork_stokes_images,
     task_preprocess_askap_ms,
     task_remove_files_folders,
@@ -291,19 +289,16 @@ def process_science_fields_pol(
     patchwork_options = get_patchwork_options(
         strategy=strategy, operation="polarisation"
     )
-    if patchwork_options is not None:
-        # Q and U cannot be rotated without the boresight, which the mosaics would
-        # otherwise only find out once every image has been made
-        if (
-            "linear" in _polarisations_to_image(strategy)
-            and task_get_boresight_from_ms.submit(ms=science_mss[0]).result() is None
-        ):
-            raise MSError(
-                "patchwork needs the boresight to mosaic Q and U, but the "
-                "measurement sets have no FIELD_OLD table, which FixMS leaves"
-            )
-    else:
-        assert pol_field_options.yandasoft_container is not None
+    # Q and U cannot be rotated without the boresight, which the mosaics would
+    # otherwise only find out once every image has been made
+    if (
+        "linear" in _polarisations_to_image(strategy)
+        and task_get_boresight_from_ms.submit(ms=science_mss[0]).result() is None
+    ):
+        raise MSError(
+            "patchwork needs the boresight to mosaic Q and U, but the "
+            "measurement sets have no FIELD_OLD table, which FixMS leaves"
+        )
 
     dump_field_options_to_yaml(
         output_path=add_timestamp_to_path(
@@ -452,8 +447,8 @@ def process_science_fields_pol(
                     stokes_beam_channel_images[stokes] = beam_channel_images
 
     # Regroup each Stokes' per-beam channel images into per-channel beam groups
-    # so a beam can be solved for each channel, and so linmos can then run one
-    # channel at a time in parallel. Resolving here blocks until the imaging
+    # so a beam can be solved for each channel, and so each channel can then be
+    # mosaicked in parallel. Resolving here blocks until the imaging
     # above has completed.
     raw_stokes_channel_groups: dict[str, list[list[Path]]] = {
         stokes: task_transpose_and_sort_channel_images.submit(
@@ -493,10 +488,12 @@ def process_science_fields_pol(
         else None
     )
 
-    # Stokes I beam images (per channel) are needed to correct widefield leakage
-    # in the Stokes Q/U mosaics. If Stokes I was not imaged we cannot do this.
-    i_channel_groups = stokes_channel_groups.get("i")
-    force_remove_leakage: bool | None = None if i_channel_groups else False
+    # The leakage of Stokes I is only removed from the other Stokes when it is
+    # mosaicked alongside them
+    if pol_field_options.holofile is not None and "i" not in stokes_channel_groups:
+        logger.warning(
+            "Stokes I is not imaged, so its leakage is not removed from the other Stokes"
+        )
 
     fitscube_options = FitsCubeOptions().with_options(
         **get_options_from_strategy(
@@ -539,21 +536,15 @@ def process_science_fields_pol(
     # Every Stokes in one call, so their cubes are trimmed to a shared bounding box
     all_stokes_cubes = linmos_stokes_channel_groups_to_cubes(
         stokes_channel_groups=stokes_channel_groups,
-        container=pol_field_options.yandasoft_container,
-        linmos_options=LinmosOptions(
-            holofile=pol_field_options.holofile,
-            cutoff=pol_field_options.pb_cutoff,
-            force_remove_leakage=force_remove_leakage,
-            cleanup=True,
-        ),
-        stokesi_channel_groups=i_channel_groups,
+        patchwork_options=patchwork_options,
+        pb_cutoff=pol_field_options.pb_cutoff,
+        holofile=pol_field_options.holofile,
         field_summary=field_summary,
         fitscube_options=fitscube_options,
         suffix_str=POL_NAME_SUFFIX,
         fft_bane_options=fft_bane_options,
         total_beam_shape=total_beam_shape,
         beam_cutoff=pol_field_options.cube_beam_cutoff,
-        patchwork_options=patchwork_options,
     )
     for stokes, stokes_cubes in all_stokes_cubes.items():
         stokes_image_cubes[stokes] = stokes_cubes.image
@@ -591,72 +582,36 @@ def process_science_fields_pol(
         fixed_beam_shape=pol_field_options.fixed_beam_shape,
     )
 
-    # Co-add the MFS image/model/residual products collected above the same way
-    # as the science cube: PB-correct via linmos, leakage-correct against the
-    # matching Stokes I MFS product where available, then clean up the
-    # per-beam convolved intermediates.
+    # Mosaic the MFS image/model/residual products collected above the same way
+    # as the science cube, every Stokes of a product in one task, then clean up
+    # the per-beam convolved intermediates.
     mfs_products: dict[str, dict[str, PrefectFuture[Path]]] = {}
     all_mfs_input_images: list[Path] = []
     mfs_linmos_results: list[PrefectFuture[Path]] = []
-    if patchwork_options is not None:
-        # As with the cubes, every Stokes of a product is mosaicked in one task
-        product_stokes_images: dict[str, dict[str, list[Path]]] = {}
-        for stokes, product_type_images in mfs_beam_paths.items():
-            for product_type, beam_images in product_type_images.items():
-                product_stokes_images.setdefault(product_type, {})[stokes] = beam_images
+    product_stokes_images: dict[str, dict[str, list[Path]]] = {}
+    for stokes, product_type_images in mfs_beam_paths.items():
+        for product_type, beam_images in product_type_images.items():
+            product_stokes_images.setdefault(product_type, {})[stokes] = beam_images
 
-        for product_type, stokes_images in product_stokes_images.items():
-            with tags(f"product-{product_type}"):
-                mfs_mosaics = task_patchwork_stokes_images.submit(
-                    stokes_images=stokes_images,
-                    patchwork_options=patchwork_options,
-                    pb_cutoff=pol_field_options.pb_cutoff,
-                    holofile=pol_field_options.holofile,
-                    field_summary=field_summary,
-                    suffix_str=f"{POL_NAME_SUFFIX}.{product_type}",
-                    # An MFS mosaic stands alone, so is trimmed as linmos trims it
-                    trim=True,
+    for product_type, stokes_images in product_stokes_images.items():
+        with tags(f"product-{product_type}"):
+            mfs_mosaics = task_patchwork_stokes_images.submit(
+                stokes_images=stokes_images,
+                patchwork_options=patchwork_options,
+                pb_cutoff=pol_field_options.pb_cutoff,
+                holofile=pol_field_options.holofile,
+                field_summary=field_summary,
+                suffix_str=f"{POL_NAME_SUFFIX}.{product_type}",
+                # An MFS mosaic stands alone, so is trimmed to where beams contribute
+                trim=True,
+            )
+            for stokes, beam_images in stokes_images.items():
+                mfs_image_path = task_getattr.submit(
+                    task_getitem.submit(mfs_mosaics, stokes), "image_fits"
                 )
-                for stokes, beam_images in stokes_images.items():
-                    mfs_image_path = task_getattr.submit(
-                        task_getitem.submit(mfs_mosaics, stokes), "image_fits"
-                    )
-                    mfs_products.setdefault(stokes, {})[product_type] = mfs_image_path
-                    all_mfs_input_images.extend(beam_images)
-                    mfs_linmos_results.append(mfs_image_path)
-    else:
-        for stokes, product_type_images in mfs_beam_paths.items():
-            with tags(f"stokes-{stokes}"):
-                for product_type, beam_images in product_type_images.items():
-                    with tags(f"product-{product_type}"):
-                        stokesi_images: list[Path] | None = None
-                        if stokes != "i":
-                            stokesi_images = mfs_beam_paths.get("i", {}).get(
-                                product_type
-                            )
-
-                        mfs_linmos_result = task_linmos_images.submit(
-                            image_list=beam_images,
-                            container=pol_field_options.yandasoft_container,
-                            linmos_options=LinmosOptions(
-                                holofile=pol_field_options.holofile,
-                                cutoff=pol_field_options.pb_cutoff,
-                                stokesi_images=stokesi_images,
-                                force_remove_leakage=force_remove_leakage,
-                                cleanup=True,
-                            ),
-                            field_summary=field_summary,
-                            suffix_str=f"{POL_NAME_SUFFIX}.{product_type}",
-                            holofile=pol_field_options.holofile,
-                        )
-                        mfs_image_path = task_getattr.submit(
-                            mfs_linmos_result, "image_fits"
-                        )
-                        mfs_products.setdefault(stokes, {})[product_type] = (
-                            mfs_image_path
-                        )
-                        all_mfs_input_images.extend(beam_images)
-                        mfs_linmos_results.append(mfs_image_path)
+                mfs_products.setdefault(stokes, {})[product_type] = mfs_image_path
+                all_mfs_input_images.extend(beam_images)
+                mfs_linmos_results.append(mfs_image_path)
 
     remove_mfs_result = (
         task_remove_files_folders.submit(

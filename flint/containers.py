@@ -43,12 +43,6 @@ wsclean_container = FlintContainer(
     uri="docker://ghcr.io/flint-crew/wsclean",
     description="Container with the wsclean deconvolution software",
 )
-askapsoft_contaer = FlintContainer(
-    name="askapsoft",
-    file_name="flint-containers_askapsoft.sif",
-    uri="docker://ghcr.io/flint-crew/askapsoft",
-    description="Container with askapsoft (also known as yandasoft)",
-)
 aoflagger_contaer = FlintContainer(
     name="aoflagger",
     file_name="flint-containers_aoflagger.sif",
@@ -82,7 +76,6 @@ rclone_container = FlintContainer(
 LIST_OF_KNOWN_CONTAINERS = (
     calibrate_container,
     wsclean_container,
-    askapsoft_contaer,
     aoflagger_contaer,
     aegean_contaer,
     potato_container,

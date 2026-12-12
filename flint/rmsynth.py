@@ -163,7 +163,7 @@ def _warn_on_no_error_cubes(error_cubes: ErrorCubesForRMSynth | None) -> None:
     logger.warning(
         "No error or weight cubes given, so rm-lite will estimate one noise "
         "per channel from the Q/U cubes and share it across the field. Pass "
-        "the BANE RMS or linmos weight cubes for anything with a noise "
+        "the BANE RMS or mosaic weight cubes for anything with a noise "
         "gradient -- on a mosaic the auto-mask is otherwise far too low at the "
         "edges, and RM-CLEAN will clean noise there."
     )
@@ -199,11 +199,11 @@ def run_rmsynth_3d(
     Args:
         stokes_cubes (CubesForRMSynth): The Stokes Q/U cubes, and optionally I to fit a per-pixel fractional-polarisation correction against
         rmsynth_options (RMSynthOptions): Options controlling the synthesis
-        error_cubes (ErrorCubesForRMSynth | None, optional): Either the linmos weight cubes (an inverse variance) or a set of noise cubes (a sigma), which the type says which of. None leaves rm-lite to estimate a per-channel noise from Q/U itself. Defaults to None.
+        error_cubes (ErrorCubesForRMSynth | None, optional): Either the mosaic weight cubes (an inverse variance) or a set of noise cubes (a sigma), which the type says which of. None leaves rm-lite to estimate a per-channel noise from Q/U itself. Defaults to None.
 
     Returns:
         RMSynth3DResults: Lazy dirty FDF cube, the RMSF, and associated
-        parameters. The linmos weights vary with the primary beam, so pixels
+        parameters. The mosaic weights vary with the primary beam, so pixels
         rarely share one RMSF and rm-lite turns on the per-pixel RMSF cube
         itself; see ``RMSynthOptions.per_pixel_rmsf`` for what that costs
     """
@@ -235,7 +235,7 @@ def run_rmsynth_3d(
         stokes_u_file=stokes_cubes.u_path,
         stokes_q_error_file=error_cubes.q_path if error_cubes else None,
         stokes_u_error_file=error_cubes.u_path if error_cubes else None,
-        # linmos writes 1/sigma**2 directly, so rm-lite must not invert and
+        # A mosaic weight is 1/sigma**2 directly, so rm-lite must not invert and
         # square those. A noise cube is a sigma and must be inverted. Applies to
         # the Stokes I error cube as well
         noise_files_are_weight=isinstance(error_cubes, WeightCubesForRMSynth),

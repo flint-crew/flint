@@ -36,9 +36,9 @@ Similarly, the imaging is performed at the native resolution of the dimension in
 
 After a set of model visibilities have been predicted for each measurement set, the result of the continuum subtract leaves what should be noise across all channels (of course, sharp spectral features should also remain). Since there is no benefit to multi-frequency synthesis imaging, each individual channel may be image in isolation from one another. With this in mind the general approach is to configure `dask` to allocate many workers that each individually require  a small set of compute resources.
 
-A field image is produced at each channel by a separate `linmos` process invocation. That is to say, if there are 288 channels in the collection of measurement sets, there will be 288 separate  `linmos` processes throughout the flow. Once all field images have been proceduced they are concatenated together (in an asynchronous and memory efficient way) into a single FITS cube. See the [fitscube python package for more information](https://github.com/alecthomson/fitscube).
+A field image is produced at each channel by a separate mosaic task. That is to say, if there are 288 channels in the collection of measurement sets, there will be 288 separate mosaic tasks throughout the flow. Once all field images have been proceduced they are concatenated together (in an asynchronous and memory efficient way) into a single FITS cube. See the [fitscube python package for more information](https://github.com/alecthomson/fitscube).
 
-At most `max_intervals_in_flight` channels (or time steps) are imaged and `linmos`'d at once. Once that many are running, the next is submitted as soon as any of them finishes, which keeps the load on the `dask` scheduler and the `prefect` server steady over a long run. A channel that fails is logged and left out of the cube. With `create_blanks` (the default) a missing channel inside the band becomes a blank plane, while one at either edge shortens the cube. The flow fails once more than `max_failed_intervals` channels have failed.
+At most `max_intervals_in_flight` channels (or time steps) are imaged and mosaicked at once. Once that many are running, the next is submitted as soon as any of them finishes, which keeps the load on the `dask` scheduler and the `prefect` server steady over a long run. A channel that fails is logged and left out of the cube. With `create_blanks` (the default) a missing channel inside the band becomes a blank plane, while one at either edge shortens the cube. The flow fails once more than `max_failed_intervals` channels have failed.
 
 ### Processes vs Threads
 
@@ -68,7 +68,7 @@ cluster_kwargs:
 
 This will configure each `dask-worker` to use 4 threads at a time, meaning 4 tasks can be executing concurrently. In the case of `crystalball` this modification may lower inter-process communication load (include network read/writes between nodes) as `dask` can now consider data locality as a component of the scheduling. Should this be a driving consideration in you configuration? No. Maybe. Unlikely. But it is still something to be aware of.
 
-In the context of the `subtract_cube_pipeline` context, should multiple `wsclean` and `linmos` be tasks be invoked those applications would be sharing the 4 assigned cores and 32GB memory pool. Over-subscribing in this way, provided out-of-memory limits are not reached, may improve overall utilisation of the compute allocation as these applications rarely use all available cores in a sustained sense.
+In the context of the `subtract_cube_pipeline` context, should multiple `wsclean` and mosaic tasks be invoked they would be sharing the 4 assigned cores and 32GB memory pool. Over-subscribing in this way, provided out-of-memory limits are not reached, may improve overall utilisation of the compute allocation as these applications rarely use all available cores in a sustained sense.
 
 ```{admonition} Caution
 :class: caution
@@ -80,9 +80,9 @@ The same applies to `temp_dir`, which falls back to serving as the hold director
 
 ## Output data
 
-The principle result of this workshow is a spectral cube of the observed field at the native spectral resolution of the input collection of measurement sets (including the corresponding weight map produced by `linmos`). Intermediary files created throughout the workflow are deleted once they are no longer needede in order to preserve disk space.
+The principle result of this workshow is a spectral cube of the observed field at the native spectral resolution of the input collection of measurement sets (including the corresponding weight map). Intermediary files created throughout the workflow are deleted once they are no longer needede in order to preserve disk space.
 
-Naming a `patchwork` mode under `subtractcube` in the strategy file co-adds each channel or time step with [patchwork](https://github.com/flint-crew/patchwork) in place of `linmos`, and the yandasoft container is then not needed (see [configuration](../config.md)).
+Each channel or time step is co-added with [patchwork](https://github.com/flint-crew/patchwork). A `patchwork` section under `subtractcube` in the strategy file sets how (see [configuration](../config.md)).
 
 ## Accessing via the CLI
 

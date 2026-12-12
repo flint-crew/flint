@@ -26,8 +26,6 @@ command line. They are listed below with a brief description:
 - `flint_gaincal`: Uses the `casa` task `gaincal` and `applysolutions` to
   perform self-calibration of an ASKAP measurement set.
 - `flint_convol`: Convols a collection of images to a common resolution.
-- `flint_yandalinmos`: Will co-add a collection of images of a single field
-  together, optionally including holography measurements.
 - `flint_config`: The beginnings of a configuration-based scheme to specify
   options throughout a workflow.
 - `flint_aegean`: Simple interface to execute BANE and aegean against a provided

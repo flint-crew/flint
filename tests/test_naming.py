@@ -1125,8 +1125,7 @@ def test_create_name_from_common_fields_3():
 
 
 def test_create_linmos_parset_base_path():
-    """The yandasoft linmos task writes out a configuration file.
-    This function tests the generation of the path"""
+    """A mosaic is named from the fields its beam images share"""
     examples = get_lots_of_names_2()
 
     expected = Path("59058/SB59058.RACS_1626-84.round4.i").absolute()
@@ -1149,45 +1148,12 @@ def test_create_linmos_parset_base_path():
 
 
 def test_create_linmos_names():
-    """Some logic is around creating names to give to linmos to create the output images, weights and parset"""
-
-    linmos_names = create_linmos_names(
-        name_prefix="/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i"
-    )
-    assert linmos_names.image_fits == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i.linmos.fits"
-    )
-    assert linmos_names.weight_fits == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i.weight.fits"
-    )
-    assert linmos_names.parset_output_path == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i_parset.txt"
-    )
-
-    linmos_names = create_linmos_names(
-        name_prefix=Path("/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i")
-    )
-    assert linmos_names.image_fits == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i.linmos.fits"
-    )
-    assert linmos_names.weight_fits == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i.weight.fits"
-    )
-    assert linmos_names.parset_output_path == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i_parset.txt"
-    )
-
-    linmos_names = create_linmos_names(
-        name_prefix="/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i",
-        parset_output_path=Path("Jack/My/Boi.txt"),
-    )
-    assert linmos_names.image_fits == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i.linmos.fits"
-    )
-    assert linmos_names.weight_fits == Path(
-        "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i.weight.fits"
-    )
-    assert linmos_names.parset_output_path == Path("Jack/My/Boi.txt")
+    """A mosaic and its weight are named from one prefix, given as text or a path"""
+    prefix = "/Here/Be/Pirates/59058/SB59058.RACS_1626-84.round4.i"
+    for name_prefix in (prefix, Path(prefix)):
+        linmos_names = create_linmos_names(name_prefix=name_prefix)
+        assert linmos_names.image_fits == Path(f"{prefix}.linmos.fits")
+        assert linmos_names.weight_fits == Path(f"{prefix}.weight.fits")
 
 
 def test_rename_linear_to_stokes():

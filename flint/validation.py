@@ -1190,7 +1190,7 @@ def make_field_stats_table(
             min_image_data = np.nanmin(image_data)
             max_image_data = np.nanmax(image_data)
     else:
-        logger.warning("The linmos image in the provided field summary is empty.")
+        logger.warning("The mosaic in the provided field summary is empty.")
         min_image_data = np.nan
         max_image_data = np.nan
 
@@ -1599,7 +1599,7 @@ def get_parser() -> ArgumentParser:
         "--holography-path",
         type=Path,
         default=None,
-        help="Path to the holography fits cube used to form the linmos image",
+        help="Path to the holography fits cube used to form the mosaic",
     )
 
     return parser

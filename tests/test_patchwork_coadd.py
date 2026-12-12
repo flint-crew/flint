@@ -259,6 +259,76 @@ def test_q_and_u_are_rotated_to_north_at_each_pixel(tmp_path: Path) -> None:
     assert abs(middle) < 0.05
 
 
+def write_leaky_holography_cube(path: Path, slope: float = 0.01) -> Path:
+    """A holography cube of flat beams whose Stokes V leakage grows by ``slope`` a pixel along x"""
+    size = 101
+    centre = size // 2
+    data = np.zeros((4, 4, 2, size, size), dtype=np.float32)
+    data[:, 0] = 1.0
+    data[:, 3] = slope * (np.arange(size) - centre)
+
+    header = fits.Header()
+    axes = (
+        ("RA---SIN", 0.0, -0.05, centre + 1),
+        ("DEC--SIN", 0.0, 0.05, centre + 1),
+        ("FREQ", 9.4e8, 1.0e7, 1),
+    )
+    for axis, (ctype, crval, cdelt, crpix) in enumerate(axes, start=1):
+        header[f"CTYPE{axis}"] = ctype
+        header[f"CRVAL{axis}"] = crval
+        header[f"CDELT{axis}"] = cdelt
+        header[f"CRPIX{axis}"] = crpix
+    fits.writeto(path, data, header)
+    return path
+
+
+def mosaic_one_stokes_v_beam(
+    directory: Path, stokes_i_centre: SkyCoord | None
+) -> np.ndarray:
+    """The Stokes V beside the centre of a mosaic of one empty Stokes V beam,
+    given a Stokes I beam image of 1 Jy at ``stokes_i_centre`` if there is one"""
+    directory.mkdir()
+    name = "SB1234.RACS_0000-00.beam00.round3.{}.MFS.image.fits"
+    stokes_v = write_beam_image(directory / name.format("v"), BORESIGHT, "v", value=0.0)
+    stokes_i = stokes_i_centre and write_beam_image(
+        directory / name.format("i"), stokes_i_centre, "i"
+    )
+
+    mosaic = patchwork_images(
+        images=[stokes_v],
+        base_path=directory / "field.v",
+        patchwork_options=NUMPY,
+        holofile=write_leaky_holography_cube(directory / "holography.fits"),
+        boresight=BORESIGHT,
+        stokes_i_images=[stokes_i] if stokes_i else None,
+    )
+
+    header = fits.getheader(mosaic.image_fits)
+    x, y = (
+        int(round(float(pixel)))
+        for pixel in WCS(header).celestial.world_to_pixel(BORESIGHT)
+    )
+    return fits.getdata(mosaic.image_fits).squeeze()[y, [x - 10, x + 10]]
+
+
+def test_stokes_v_alone_has_the_leakage_of_stokes_i_removed(tmp_path: Path) -> None:
+    """Given the Stokes I beam images, a Stokes V mosaic loses the leakage that
+    the holography gives, here a tenth of Stokes I ten pixels off the centre"""
+    kept = mosaic_one_stokes_v_beam(tmp_path / "kept", stokes_i_centre=None)
+    removed = mosaic_one_stokes_v_beam(tmp_path / "removed", stokes_i_centre=BORESIGHT)
+
+    assert np.all(np.abs(kept) < 0.03)
+    assert np.allclose(np.abs(removed), 0.1, atol=0.03)
+    assert np.sign(removed[0]) == -np.sign(removed[1])
+
+
+def test_stokes_v_needs_a_stokes_i_image_on_its_grid(tmp_path: Path) -> None:
+    """A Stokes I image is matched to its beam by its pixel grid"""
+    elsewhere = BORESIGHT.spherical_offsets_by(1.0 * u.deg, 0.0 * u.deg)
+    with pytest.raises(ValueError, match="Stokes I image of every beam"):
+        mosaic_one_stokes_v_beam(tmp_path / "mismatched", stokes_i_centre=elsewhere)
+
+
 def test_the_default_backend_mosaics(tmp_path: Path) -> None:
     """The backend flint uses unless a strategy says otherwise"""
     images = [

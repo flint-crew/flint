@@ -203,7 +203,7 @@ def sample_beam_response(
         position (SkyCoord): Sky position to sample at
         freqs (u.Quantity): Frequencies to interpolate the response onto
         alpha (float, optional): Rotation in radians, from
-            `flint.coadd.linmos.compute_pb_rotation_alpha`. Defaults to 0.0.
+            `compute_pb_rotation_alpha`. Defaults to 0.0.
         taper (bool, optional): Continue the response past the edge of the cube. Defaults to False.
 
     Returns:
@@ -791,6 +791,40 @@ def concatenate_holography(concat_holo_options: ConcatHoloOptions) -> Path:
 
     logger.info(f"Finished writing {output_path}")
     return output_path
+
+
+def compute_pb_rotation_alpha(pol_axis: float) -> float:
+    """Compute the differential rotation, in radians, between a field's
+    third-axis orientation and the frame the holography cube was measured
+    in. The typical holography rotation is -45 degs. Internally the
+    `alpha` term is computed as:
+
+    >>> pol_axis - holography_rotation
+
+    Used both to orient the holography beams of a mosaic and to directly
+    sample a holography cube's response for a rotated field
+    (`sample_beam_response`).
+
+    Args:
+        pol_axis (float): The prescribed polarisation axis value described in a MS, in radians.
+
+    Returns:
+        float: The differential rotation, in radians
+    """
+    assert np.abs(pol_axis) <= 2.0 * np.pi, (
+        f"{pol_axis=}, which is outside +/- 2pi radians and seems unreasonable"
+    )
+
+    # The footprint can be rotated electronically, so this is only the usual frame
+    holography_rotation = -np.pi / 4
+    logger.info(
+        f"The constant assumed holography rotation is: {holography_rotation:.4f} radians"
+    )
+    logger.info(f"The extracted pol_axis of the field: {pol_axis:.4f} radians")
+    alpha = pol_axis - holography_rotation
+    logger.info(f"Differential rotation is: {alpha} rad")
+
+    return alpha
 
 
 def get_parser() -> ArgumentParser:

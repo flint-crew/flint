@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from flint.coadd.patchwork import PatchworkOptions
 from flint.configuration import (
     FORMAT_VERSION,
     Strategy,
@@ -15,7 +16,6 @@ from flint.configuration import (
     copy_and_timestamp_strategy_file,
     create_default_yaml,
     get_image_options_from_yaml,
-    get_mosaic_mode,
     get_options_from_strategy,
     get_patchwork_options,
     get_selfcal_mode_for_round,
@@ -742,70 +742,67 @@ def test_get_selfcal_mode_for_round(strategy):
         verify_configuration(input_strategy=strategy)
 
 
-def test_get_mosaic_mode(strategy):
-    """An operation mosaics with patchwork only when its own section names it"""
-    assert get_mosaic_mode(strategy=None, operation="polarisation") == "linmos"
+def test_get_patchwork_options(strategy):
+    """An operation's own section overrides the defaults, and no strategy at
+    all gives the defaults"""
+    assert get_patchwork_options(strategy=None, operation="polarisation") == (
+        PatchworkOptions()
+    )
     # A default strategy lists every mode, patchwork included, under defaults
-    assert "patchwork" in strategy["defaults"]
-    assert get_mosaic_mode(strategy=strategy, operation="polarisation") == "linmos"
+    strategy["defaults"]["patchwork"]["kernel"] = "linear"
+    strategy["polarisation"] = {}
+    patchwork_options = get_patchwork_options(
+        strategy=strategy, operation="polarisation"
+    )
+    assert patchwork_options.kernel == "linear"
+    assert patchwork_options.holography_scale == "centre"
 
     strategy["polarisation"] = {"patchwork": {"holography_scale": "stored"}}
-    assert get_mosaic_mode(strategy=strategy, operation="polarisation") == "patchwork"
     assert verify_configuration(input_strategy=strategy)
-    patchwork_options = get_options_from_strategy(
-        strategy=strategy, operation="polarisation", mode="patchwork"
+    patchwork_options = get_patchwork_options(
+        strategy=strategy, operation="polarisation"
     )
-    assert patchwork_options["holography_scale"] == "stored"
-    assert patchwork_options["kernel"] == "cubic"
+    assert patchwork_options.kernel == "linear"
+    assert patchwork_options.holography_scale == "stored"
 
     strategy["polarisation"]["patchwork"] = {"not_an_option": 1}
     with pytest.raises(ValueError, match="not valid"):
         verify_configuration(input_strategy=strategy)
 
 
-def test_get_mosaic_mode_of_a_selfcal_round(strategy):
-    """Each self-calibration round chooses its own mosaicker, and rounds past
-    the last one listed follow the last"""
+def test_get_patchwork_options_of_a_selfcal_round(strategy):
+    """Each self-calibration round has its own patchwork options, and rounds
+    past the last one listed follow the last"""
     last_round = max(strategy["selfcal"])
     strategy["selfcal"][last_round]["patchwork"] = {"kernel": "linear"}
     assert verify_configuration(input_strategy=strategy)
 
-    modes = [
-        get_mosaic_mode(strategy=strategy, operation="selfcal", round_info=round_info)
+    kernels = [
+        get_patchwork_options(
+            strategy=strategy, operation="selfcal", round_info=round_info
+        ).kernel
         for round_info in (0, last_round, last_round + 5)
     ]
-    assert modes == ["linmos", "patchwork", "patchwork"]
-    # Without a round there is no section to read
-    assert get_mosaic_mode(strategy=strategy, operation="selfcal") == "linmos"
-
-    assert (
-        get_patchwork_options(strategy=strategy, operation="selfcal", round_info=0)
-        is None
-    )
-    patchwork_options = get_patchwork_options(
-        strategy=strategy, operation="selfcal", round_info=last_round + 5
-    )
-    assert patchwork_options is not None
-    assert patchwork_options.kernel == "linear"
+    assert kernels == ["cubic", "linear", "linear"]
 
 
 @pytest.mark.parametrize("operation", ["stokesv", "subtractcube"])
 def test_get_patchwork_options_of_an_operation(strategy, operation):
-    """Stokes V and subtract-cube mosaic with patchwork once their section names it"""
+    """Stokes V and subtract-cube read the patchwork options of their section"""
     strategy[operation] = {"wsclean": {}}
-    assert get_patchwork_options(strategy=strategy, operation=operation) is None
-    assert get_patchwork_options(strategy=None, operation=operation) is None
+    assert get_patchwork_options(strategy=strategy, operation=operation) == (
+        PatchworkOptions()
+    )
 
     strategy[operation]["patchwork"] = {"holography_scale": "stored"}
     assert verify_configuration(input_strategy=strategy)
     patchwork_options = get_patchwork_options(strategy=strategy, operation=operation)
-    assert patchwork_options is not None
     assert patchwork_options.holography_scale == "stored"
 
 
 def test_a_patchwork_mode_nothing_reads_is_refused(strategy):
     """Named under a polarisation rather than the operation it would validate,
-    and linmos would quietly do the mosaicking"""
+    and quietly never be read"""
     strategy["polarisation"] = {"linear": {"wsclean": {}, "patchwork": {}}}
     assert not verify_configuration(input_strategy=strategy, raise_on_error=False)
 

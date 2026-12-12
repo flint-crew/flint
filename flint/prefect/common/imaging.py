@@ -32,11 +32,6 @@ from flint.calibrate.aocalibrate import (
     create_apply_solutions_cmd,
     select_aosolution_for_ms,
 )
-from flint.coadd.linmos import (
-    LinmosOptions,
-    LinmosResult,
-    linmos_images,
-)
 from flint.coadd.patchwork import (
     MosaicResult,
     PatchworkOptions,
@@ -261,7 +256,7 @@ def task_extract_solution_path(calibrate_cmd: CalibrateCommand) -> Path:
 
 @task
 def task_run_bane_and_aegean(
-    image: WSCleanResult | LinmosResult | MosaicResult,
+    image: WSCleanResult | MosaicResult,
     aegean_container: Path,
     update_bane_options: dict[str, Any] | None = None,
     update_aegean_options: dict[str, Any] | None = None,
@@ -275,7 +270,7 @@ def task_run_bane_and_aegean(
         dataproducts, modification to data etc) simply restarting should be fine.
 
     Args:
-        image (WSCleanResult | LinmosResult | MosaicResult): The image that will be searched
+        image (WSCleanResult | MosaicResult): The image that will be searched
         aegean_container (Path): Path to a singularity container containing BANE and aegean
         update_bane_options (dict[str, Any] | None, optional): Over-ride any default options of BANEOptions. If None defaults are used. Defaults to None.
         update_aegean_options (dict[str, Any] | None, optional): Over-ride any default options of AegeanOptions. If None defaults are used. Defaults to None.
@@ -299,7 +294,7 @@ def task_run_bane_and_aegean(
         )
         # Get out the only path in the list.
         image_path = image_paths[0]
-    elif isinstance(image, (LinmosResult, MosaicResult)):
+    elif isinstance(image, MosaicResult):
         logger.info("Will be running aegean on a mosaic")
 
         image_path = image.image_fits
@@ -490,7 +485,7 @@ def get_common_beam_from_images(
         image_paths (list[Path]): Input images whose restoring beam properties will be considered
         cutoff (float, optional): Major axis larger than this valur, in arcseconds, will be ignored. Defaults to 25.
         filter_str (Optional[str], optional): Only include images when considering beam shape if this string is in the file path. Defaults to None.
-        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of linmos field images in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
+        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of the mosaics in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
 
     Returns:
         BeamShape: The final convolving beam size to be used
@@ -537,7 +532,7 @@ def get_common_beam_from_image_set(
         wsclean_results (Collection[WSCleanResult]): Input images whose restoring beam properties will be considered
         cutoff (float, optional): Major axis larger than this valur, in arcseconds, will be ignored. Defaults to 25.
         filter_str (Optional[str], optional): Only include images when considering beam shape if this string is in the file path. Defaults to None.
-        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of linmos field images in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
+        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of the mosaics in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
 
     Returns:
         BeamShape: The final convolving beam size to be used
@@ -565,7 +560,7 @@ def get_common_beam_from_image_sets(
         wsclean_results (Collection[WSCleanResult]): Input images whose restoring beam properties will be considered
         cutoff (float, optional): Major axis larger than this valur, in arcseconds, will be ignored. Defaults to 25.
         filter_str (Optional[str], optional): Only include images when considering beam shape if this string is in the file path. Defaults to None.
-        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of linmos field images in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
+        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of the mosaics in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
 
     Returns:
         BeamShape: The final convolving beam size to be used
@@ -596,7 +591,7 @@ def get_common_beam_from_results(
         wsclean_results (Collection[WSCleanResult]): Input images whose restoring beam properties will be considered
         cutoff (float, optional): Major axis larger than this valur, in arcseconds, will be ignored. Defaults to 25.
         filter_str (Optional[str], optional): Only include images when considering beam shape if this string is in the file path. Defaults to None.
-        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of linmos field images in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
+        fixed_beam_shape (Optional[List[float]], optional): Specify the final beamsize of the mosaics in (arcsec, arcsec, deg). If None it is deduced from images. Defaults to None;
 
     Returns:
         BeamShape: The final convolving beam size to be used
@@ -765,63 +760,6 @@ def task_convolve_image(
 
 
 @task
-def task_linmos_images(
-    image_list: list[Path],
-    container: Path,
-    linmos_options: LinmosOptions,
-    field_summary: FieldSummary | None = None,
-    suffix_str: str | None = None,
-    parset_output_path: str | None = None,
-    holofile: Path | None = None,
-) -> LinmosResult:
-    """Linmos together a set of input images.
-
-    The ``linmos_options.image_output_name`` is updated to be
-    a name based on the commonn unique fields of ``image_list``.
-
-    Args:
-        image_list (list[Path]): Collection of images to coadd
-        container (Path): Path to a yandasoft singularity container
-        linmos_options (LinmosOptions): Collection of linmos options
-        field_summary (FieldSummary | None, optional): Description of the field, used to get the ``pol_axis`` of the field. Defaults to None.
-        suffix_str (str | None, optional): Additional suffix str to add when generating the output file names. Defaults to None.
-        parset_output_path (str | None, optional): The output parameter set that will be generated. Defaults to None.
-        holofile (Path | None, optional): Path to a holofile that will overwrite the one specified  in linmos options. Defaults to None.
-
-    Returns:
-        LinmosResult: Collection of linmos items generated
-    """
-    # TODO: Need a better filter_str approach. Would probably be better to
-    # have literals for the type of product (MFS, cube, model) to be
-    # sure of appropriate extraction
-
-    from flint.utils import flatten_items
-
-    image_list = flatten_items(items=image_list)
-
-    output_path = create_linmos_base_path(
-        input_images=image_list,
-        additional_suffixes=suffix_str,
-    )
-
-    linmos_options = linmos_options.with_options(
-        base_output_name=output_path,
-        pol_axis=field_summary.pol_axis if field_summary else None,
-    )
-    if holofile is not None:
-        # Only update if one is set
-        linmos_options = linmos_options.with_options(holofile=holofile)
-
-    linmos_result = linmos_images(
-        images=image_list,
-        linmos_options=linmos_options,
-        container=container,
-    )
-
-    return linmos_result
-
-
-@task
 def task_patchwork_stokes_images(
     stokes_images: dict[str, list[Path]],
     patchwork_options: PatchworkOptions,
@@ -831,8 +769,8 @@ def task_patchwork_stokes_images(
     suffix_str: str | None = None,
     trim: bool = False,
 ) -> dict[str, MosaicResult]:
-    """Mosaic the beam images of every Stokes together with patchwork, under
-    the names linmos would give them. The arguments follow ``task_linmos_images``."""
+    """Mosaic the beam images of every Stokes together with patchwork. The
+    mosaics are named from the images, with ``suffix_str`` added."""
     # Named one Stokes at a time, as a list of mixed Stokes drops it from the name
     stokes_base_paths = {
         stokes: create_linmos_base_path(
@@ -863,9 +801,11 @@ def task_patchwork_images(
     suffix_str: str | None = None,
     trim: bool = False,
     remove_original_images: bool = False,
+    stokes_i_images: list[Path] | None = None,
 ) -> MosaicResult:
-    """Mosaic the beam images of one Stokes with patchwork, under the names
-    linmos would give them. The arguments follow ``task_linmos_images``."""
+    """Mosaic the beam images of one Stokes with patchwork, as
+    ``task_patchwork_stokes_images`` does several. ``stokes_i_images`` are the
+    Stokes I beam images to remove leakage with."""
     image_list = flatten_items(items=image_list)
 
     return patchwork_images(
@@ -880,6 +820,9 @@ def task_patchwork_images(
         pol_axis=field_summary.pol_axis if field_summary else None,
         boresight=field_summary.boresight if field_summary else None,
         trim=trim,
+        stokes_i_images=flatten_items(items=stokes_i_images)
+        if stokes_i_images
+        else None,
     )
 
 
@@ -888,36 +831,35 @@ def convolve_then_linmos(
     beam_shape: BeamShape,
     field_options: FieldOptions,
     linmos_suffix_str: str | None,
+    patchwork_options: PatchworkOptions,
     field_summary: FieldSummary | None = None,
     convol_mode: str = "image",
     convol_filter: str = ".MFS.",
     convol_suffix_str: str = "conv",
     trim_linmos_fits: bool = True,
     remove_original_images: bool = False,
-    cleanup_linmos: bool = False,
     holofile: Path | None = None,
-    patchwork_options: PatchworkOptions | None = None,
-) -> LinmosResult | MosaicResult:
-    """An internal function that launches the convolution to a common resolution
-    and subsequent linmos of the wsclean residual images.
+    stokes_i_results: Collection[WSCleanResult] | None = None,
+) -> MosaicResult:
+    """Convolve the images of every beam to one resolution and mosaic them.
 
     Args:
-        wsclean_results (Collection[WSCleanResult]): Collection of wsclean imaging results, with residual images described in the attached ``ImageSet``
-        beam_shape (BeamShape): The beam shape that residual images will be convolved to
+        wsclean_results (Collection[WSCleanResult]): The imaging of each beam
+        beam_shape (BeamShape): The beam shape the images are convolved to
         field_options (FieldOptions): Options related to the processing of the field
-        linmos_suffix_str (str): The suffix string passed to the linmos parset name
-        field_summary (Optional[FieldSummary], optional): The summary of the field, including (importantly) to orientation of the third-axis. Defaults to None.
-        convol_mode (str, optional): The mode passed to the convol task to describe the images to extract. Support image or residual.  Defaults to image.
-        convol_filter (str, optional): A text file applied when assessing images to co-add. Defaults to '.MFS.'.
+        linmos_suffix_str (str): The suffix added to the name of the mosaic
+        patchwork_options (PatchworkOptions): How patchwork mosaics the images
+        field_summary (Optional[FieldSummary], optional): The summary of the field, which gives the orientation of the third-axis and the boresight. Defaults to None.
+        convol_mode (str, optional): Which images of each beam to take, image or residual. Defaults to image.
+        convol_filter (str, optional): Only images with this in their name are taken. Defaults to '.MFS.'.
         convol_suffix_str (str, optional): The suffix added to the convolved images. Defaults to 'conv'.
-        trim_linmos_fits (bool, optional): Attempt to trim the output linmos files of as much empty space as possible. Defaults to True.
+        trim_linmos_fits (bool, optional): Trim the mosaic to where the beams contribute. Defaults to True.
         remove_original_images (bool, optional): If True remove the original image after they have been convolved. Defaults to False.
-        cleanup_linmos (bool, optional): Clean up items created throughout linmos, including the per-channel weight text files for each input image. Defaults to False.
         holofile (Path | None, optional): Path of a holography file. If provided will override the one presented by field_options. Defaults to None.
-        patchwork_options (PatchworkOptions | None, optional): Co-add with patchwork, as these direct, rather than linmos. Defaults to None.
+        stokes_i_results (Collection[WSCleanResult] | None, optional): Stokes I imaging of the same beams, convolved to the same beam so its leakage can be removed. Defaults to None.
 
     Returns:
-        LinmosResult | MosaicResult: The co-added image and its weight
+        MosaicResult: The mosaic and its weight
     """
 
     conv_images = task_convolve_image.map(
@@ -929,38 +871,28 @@ def convolve_then_linmos(
         convol_suffix_str=convol_suffix_str,
         remove_original_images=remove_original_images,
     )
-    if patchwork_options is not None:
-        return task_patchwork_images.submit(
-            image_list=flatten_items(items=conv_images),
-            patchwork_options=patchwork_options,
-            pb_cutoff=field_options.pb_cutoff,
-            holofile=holofile if holofile is not None else field_options.holofile,
-            field_summary=field_summary,
-            suffix_str=linmos_suffix_str,
-            trim=trim_linmos_fits,
-            remove_original_images=remove_original_images,
-        )  # type: ignore
-
-    assert field_options.yandasoft_container is not None
-    # Though pol axis could be obtained from field_summary, at this point
-    # it could be a PrefectFuture. Pass it over to the task.
-    linmos_options = LinmosOptions(
-        holofile=field_options.holofile,
-        cutoff=field_options.pb_cutoff,
-        trim_linmos_fits=trim_linmos_fits,
-        cleanup=cleanup_linmos,
-        remove_original_images=remove_original_images,
-    )
-    parset = task_linmos_images.submit(
+    stokes_i_images = None
+    if stokes_i_results is not None:
+        # Under their own suffix, as the Stokes I mosaic reads its own copies
+        stokes_i_images = task_convolve_image.map(
+            wsclean_result=stokes_i_results,
+            beam_shape=unmapped(beam_shape),  # type: ignore
+            cutoff=field_options.mfs_beam_cutoff,
+            mode="image",
+            filter_str=convol_filter,
+            convol_suffix_str=f"leakage.{convol_suffix_str}",
+        )
+    return task_patchwork_images.submit(
         image_list=flatten_items(items=conv_images),
-        container=field_options.yandasoft_container,
-        suffix_str=linmos_suffix_str,
-        linmos_options=linmos_options,
+        patchwork_options=patchwork_options,
+        pb_cutoff=field_options.pb_cutoff,
+        holofile=holofile if holofile is not None else field_options.holofile,
         field_summary=field_summary,
-        holofile=holofile,
+        suffix_str=linmos_suffix_str,
+        trim=trim_linmos_fits,
+        remove_original_images=remove_original_images,
+        stokes_i_images=stokes_i_images,
     )  # type: ignore
-
-    return parset
 
 
 @task
@@ -968,17 +900,15 @@ def task_common_beam_convolve_linmos(
     wsclean_results: list[WSCleanResult],
     field_options: SubtractFieldOptions,
     convol_mode: str,
+    patchwork_options: PatchworkOptions,
     convol_filter: str | None = None,
     convol_suffix_str: str | None = None,
     remove_original_images: bool = False,
     trim_linmos_fits: bool = False,
-    cleanup_linmos: bool = False,
     linmos_suffix_str: str | None = None,
     field_summary: FieldSummary | None = None,
-    patchwork_options: PatchworkOptions | None = None,
-) -> LinmosResult | MosaicResult:
-    """Convolve the images of every beam to their common beam and co-add them,
-    with patchwork if given its options and otherwise linmos."""
+) -> MosaicResult:
+    """Convolve the images of every beam to their common beam and mosaic them"""
     beam_shape = task_get_common_beam_from_results.fn(
         wsclean_results=wsclean_results,
         cutoff=field_options.cube_beam_cutoff,
@@ -998,60 +928,43 @@ def task_common_beam_convolve_linmos(
         for wsclean_result in wsclean_results
     ]
 
-    if patchwork_options is not None:
-        return task_patchwork_images.fn(
-            image_list=flatten_items(items=conv_images),
-            patchwork_options=patchwork_options,
-            pb_cutoff=field_options.pb_cutoff,
-            holofile=field_options.holofile,
-            field_summary=field_summary,
-            suffix_str=linmos_suffix_str,
-            trim=trim_linmos_fits,
-            remove_original_images=remove_original_images,
-        )
-
-    assert field_options.yandasoft_container is not None
-    # Though pol axis could be obtained from field_summary, at this point
-    # it could be a PrefectFuture. Pass it over to the task.
-    linmos_options = LinmosOptions(
+    return task_patchwork_images.fn(
+        image_list=flatten_items(items=conv_images),
+        patchwork_options=patchwork_options,
+        pb_cutoff=field_options.pb_cutoff,
         holofile=field_options.holofile,
-        cutoff=field_options.pb_cutoff,
-        trim_linmos_fits=trim_linmos_fits,
-        cleanup=cleanup_linmos,
+        field_summary=field_summary,
+        suffix_str=linmos_suffix_str,
+        trim=trim_linmos_fits,
         remove_original_images=remove_original_images,
     )
-    return task_linmos_images.fn(
-        image_list=flatten_items(items=conv_images),
-        container=field_options.yandasoft_container,
-        suffix_str=linmos_suffix_str,
-        linmos_options=linmos_options,
-        field_summary=field_summary,
-    )  # type: ignore
 
 
 def create_convol_linmos_images(
     wsclean_results: Collection[WSCleanResult],
     field_options: FieldOptions,
+    patchwork_options: PatchworkOptions,
     field_summary: FieldSummary | None = None,
     additional_linmos_suffix_str: str | None = None,
     holofile: Path | None = None,
-    patchwork_options: PatchworkOptions | None = None,
-) -> list[LinmosResult | MosaicResult]:
+    stokes_i_results: Collection[WSCleanResult] | None = None,
+) -> list[MosaicResult]:
     """Derive the appropriate set of beam shapes and then produce corresponding
     convolved and co-added images
 
     Args:
         wsclean_results (Collection[WSCleanResult]): Set of wsclean commands that have been executed
         field_options (FieldOptions): Set of field imaging options, containing details of the beam/s
+        patchwork_options (PatchworkOptions): How patchwork mosaics the images
         field_summary (Optional[FieldSummary], optional): Summary of the MSs, importantly containing their third-axis rotation. Defaults to None.
-        additional_linmos_suffix_str (Optional[str], optional): An additional string added to the end of the auto-generated linmos base name. Defaults to None.
+        additional_linmos_suffix_str (Optional[str], optional): An additional string added to the end of the auto-generated mosaic base name. Defaults to None.
         holofile (Optional[Path], optional): The path to the holofile. If provided will override one presented by field_options. Defaults to None.
-        patchwork_options (PatchworkOptions | None, optional): Co-add with patchwork, as these direct, rather than linmos. Defaults to None.
+        stokes_i_results (Collection[WSCleanResult] | None, optional): Stokes I imaging of the same beams, for patchwork to remove its leakage from the restored images. The common beam then covers these too. Defaults to None.
 
     Returns:
-        list[LinmosResult | MosaicResult]: The co-added images, the last being of the restored images
+        list[MosaicResult]: The co-added images, the last being of the restored images
     """
-    parsets: list[LinmosResult | MosaicResult] = []
+    parsets: list[MosaicResult] = []
 
     beam_str: str = ResolutionModes.OPTIMAL
     linmos_suffixes: list[str] = [beam_str]
@@ -1063,11 +976,11 @@ def create_convol_linmos_images(
     convol_suffix_str = f"{beam_str}.conv"
 
     beam_shape = task_get_common_beam_from_results.submit(
-        wsclean_results=wsclean_results,
+        wsclean_results=[*wsclean_results, *(stokes_i_results or ())],
         cutoff=field_options.mfs_beam_cutoff,
         filter_str=".MFS.",
     )
-    # NOTE: The order matters here. The last linmos file is used
+    # NOTE: The order matters here. The last mosaic is used
     # when running the source finding. Putting this order around means
     # we would source find on the residual image
     if field_options.linmos_residuals:
@@ -1097,68 +1010,20 @@ def create_convol_linmos_images(
             convol_suffix_str=convol_suffix_str,
             holofile=holofile,
             patchwork_options=patchwork_options,
+            stokes_i_results=stokes_i_results,
         )
     )
 
     return parsets
 
 
-@task
-def task_convolve_linmos_to_fixed_shape(
-    linmos_result: LinmosResult, field_options: FieldOptions
-) -> LinmosResult:
-    """Smooth the linmos input image to a fixed resolution
-
-    Args:
-        linmos_result (LinmosResult): An existing linmos results set representing a created image
-        field_options (FieldOptions): A field options instance with an set fixed beeam shape set
-
-    Returns:
-        LinmosResult: A smoothed version of the input linmos image
-    """
-    from flint.naming import update_beam_resolution_field_in_path
-
-    image_to_smooth = linmos_result.image_fits
-
-    output_image_path: Path = update_beam_resolution_field_in_path(
-        path=image_to_smooth,
-        original_mode=ResolutionModes.OPTIMAL,
-        updated_mode=ResolutionModes.FIXED,
-        marker=".",
-    )
-
-    assert field_options.fixed_beam_shape, (
-        f"{field_options.fixed_beam_shape=}, which is not allowed"
-    )
-    beam_shape = BeamShape(
-        bmaj_arcsec=field_options.fixed_beam_shape[0],
-        bmin_arcsec=field_options.fixed_beam_shape[1],
-        bpa_deg=field_options.fixed_beam_shape[2],
-    )
-
-    # There is no option to provide a fully qualified name. So, capture then rename
-    # the smoothed file
-    images_to_smooth = [image_to_smooth]
-    smoothed_linmos_paths = convolve_images(
-        image_paths=images_to_smooth,
-        beam_shape=beam_shape,
-        convol_suffix="conv_to_rename",
-        output_paths=[output_image_path],
-    )
-    assert len(smoothed_linmos_paths) == len(images_to_smooth) == 1, (
-        f"Need matching path lengths between {images_to_smooth=} and {smoothed_linmos_paths=}"
-    )
-
-    return linmos_result.with_options(image_fits=output_image_path)
-
-
 class LinmosCubes(NamedTuple):
-    """The cubes ``linmos_channel_groups_to_cubes`` builds from one Stokes"""
+    """The cubes built from the channel mosaics of one Stokes"""
 
     image: PrefectFuture[Path]
     """The co-added image cube"""
     weight: PrefectFuture[Path]
-    """The linmos weight cube"""
+    """The weight cube"""
     bkg: PrefectFuture[Path] | None = None
     """Background cube, None unless BANE was asked for"""
     rms: PrefectFuture[Path] | None = None
@@ -1177,7 +1042,7 @@ class LinmosCubes(NamedTuple):
 
 
 def _resolution_suffix(suffix_str: str | None, mode: ResolutionModes) -> str:
-    """The linmos suffix with the resolution of the product appended"""
+    """The mosaic suffix with the resolution of the product appended"""
     return f"{suffix_str}.{mode}" if suffix_str else str(mode)
 
 
@@ -1187,7 +1052,7 @@ class LinmosPlanes(NamedTuple):
     image: list[PrefectFuture[Path]]
     """The co-added image of each channel"""
     weight: list[PrefectFuture[Path]]
-    """The linmos weight of each channel"""
+    """The weight of each channel"""
     bkg: list[PrefectFuture[Path]]
     """Background of each channel, empty unless BANE was asked for"""
     rms: list[PrefectFuture[Path]]
@@ -1211,9 +1076,8 @@ def measure_and_convolve_planes(
     total_beam_shape: PrefectFuture[BeamShape] | None = None,
     beam_cutoff: float | None = None,
 ) -> LinmosPlanes:
-    """Measure the noise of each channel's mosaic and convolve it to the total
-    beam, where either is asked for. The arguments are those of
-    ``linmos_channel_groups_to_cubes``."""
+    """Measure the noise of each channel's mosaic with ``fft_bane_options`` and
+    convolve it to ``total_beam_shape``, where either is given."""
     bkg_planes: list[PrefectFuture[Path]] = []
     rms_planes: list[PrefectFuture[Path]] = []
     total_planes: list[PrefectFuture[Path]] = []
@@ -1264,58 +1128,6 @@ def measure_and_convolve_planes(
         total_rms=total_rms_planes,
         bane_results=bane_results,
         total_bane_results=total_bane_results,
-    )
-
-
-def linmos_channel_groups_to_planes(
-    channel_groups: Collection[Collection[Path]],
-    container: Path,
-    linmos_options: LinmosOptions,
-    stokesi_channel_groups: Collection[Collection[Path]] | None = None,
-    field_summary: FieldSummary | None = None,
-    suffix_str: str | None = None,
-    holofile: Path | None = None,
-    fft_bane_options: FFTBANEOptions | None = None,
-    total_beam_shape: PrefectFuture[BeamShape] | None = None,
-    beam_cutoff: float | None = None,
-) -> LinmosPlanes:
-    """Co-add the beam images of each channel, in parallel, into per-channel
-    mosaics. The arguments are those of ``linmos_channel_groups_to_cubes``."""
-    stokesi_groups = (
-        list(stokesi_channel_groups) if stokesi_channel_groups is not None else None
-    )
-    if stokesi_groups is not None:
-        assert len(stokesi_groups) == len(channel_groups), (
-            f"Have {len(channel_groups)} channels, but Stokes I has {len(stokesi_groups)}"
-        )
-
-    image_planes: list[PrefectFuture[Path]] = []
-    weight_planes: list[PrefectFuture[Path]] = []
-    for channel_idx, beam_images in enumerate(channel_groups):
-        linmos_result = task_linmos_images.submit(
-            image_list=list(beam_images),
-            container=container,
-            suffix_str=suffix_str,
-            linmos_options=linmos_options.with_options(
-                stokesi_images=list(stokesi_groups[channel_idx])
-                if stokesi_groups is not None
-                else None,
-                # Each channel would otherwise be trimmed to its own bounding box,
-                # leaving the planes on differing pixel grids and scrambling the cube
-                trim_linmos_fits=False,
-            ),
-            field_summary=field_summary,
-            holofile=holofile,
-        )
-        image_planes.append(task_getattr.submit(linmos_result, "image_fits"))
-        weight_planes.append(task_getattr.submit(linmos_result, "weight_fits"))
-
-    return measure_and_convolve_planes(
-        image_planes=image_planes,
-        weight_planes=weight_planes,
-        fft_bane_options=fft_bane_options,
-        total_beam_shape=total_beam_shape,
-        beam_cutoff=beam_cutoff,
     )
 
 
@@ -1448,122 +1260,32 @@ def linmos_planes_to_cubes(
     )
 
 
-def linmos_channel_groups_to_cubes(
-    channel_groups: Collection[Collection[Path]],
-    container: Path,
-    linmos_options: LinmosOptions,
+def linmos_stokes_channel_groups_to_cubes(
+    stokes_channel_groups: Mapping[str, Collection[Collection[Path]]],
+    patchwork_options: PatchworkOptions,
+    pb_cutoff: float,
     fitscube_options: FitsCubeOptions,
-    stokesi_channel_groups: Collection[Collection[Path]] | None = None,
     field_summary: FieldSummary | None = None,
     suffix_str: str | None = None,
     holofile: Path | None = None,
     fft_bane_options: FFTBANEOptions | None = None,
     total_beam_shape: PrefectFuture[BeamShape] | None = None,
     beam_cutoff: float | None = None,
-) -> LinmosCubes:
-    """Co-add beam images one channel at a time, in parallel, then stack the
-    resulting mosaics back into image and weight cubes.
-
-    Should ``fitscube_options.bounding_box`` be True, the common bounding box
-    of valid pixels is computed once every channel has been co-added and is
-    passed into the cube assembly so fitscube trims both the image and weight
-    cubes to the same shared pixel grid while writing them.
-
-    Args:
-        channel_groups (Collection[Collection[Path]]): For each channel, the beam images to co-add
-        container (Path): Path to a yandasoft singularity container
-        linmos_options (LinmosOptions): Options passed to each per-channel linmos
-        fitscube_options (FitsCubeOptions, optional): Options for controlling the FITS cube creation. Defaults to None.
-        stokesi_channel_groups (Collection[Collection[Path]] | None, optional): For each channel, the Stokes I beam images used for the leakage correction. Defaults to None.
-        field_summary (FieldSummary | None, optional): Description of the field, used to get the ``pol_axis``. Defaults to None.
-        suffix_str (str | None, optional): Additional suffix added to the linmos and cube names. Defaults to None.
-        holofile (Path | None, optional): Holography file overriding the one in ``linmos_options``. Defaults to None.
-        fft_bane_options (FFTBANEOptions | None, optional): When given, each co-added channel also gets a BANE background and RMS map, stacked into their own cubes. Defaults to None, i.e. no BANE.
-        total_beam_shape (PrefectFuture[BeamShape] | None, optional): When given, each co-added plane is also convolved to this one beam and stacked into a second set of cubes. See ``common_beam_from_beam_shapes``. Defaults to None, i.e. the natural-resolution cubes alone.
-        beam_cutoff (float | None, optional): Planes coarser than this, in arcsec, are blanked rather than convolved to ``total_beam_shape``. Defaults to no cutoff.
-
-    Returns:
-        LinmosCubes: The cubes being created
-    """
-    linmos_planes = linmos_channel_groups_to_planes(
-        channel_groups=channel_groups,
-        container=container,
-        linmos_options=linmos_options,
-        stokesi_channel_groups=stokesi_channel_groups,
+) -> dict[str, LinmosCubes]:
+    """Mosaic each channel of several Stokes and stack the mosaics into cubes,
+    keyed by Stokes. Their cubes are all trimmed to one bounding box, so every
+    Stokes shares a pixel grid."""
+    stokes_planes = patchwork_stokes_channel_groups_to_planes(
+        stokes_channel_groups=stokes_channel_groups,
+        patchwork_options=patchwork_options,
+        pb_cutoff=pb_cutoff,
+        holofile=holofile,
         field_summary=field_summary,
         suffix_str=suffix_str,
-        holofile=holofile,
         fft_bane_options=fft_bane_options,
         total_beam_shape=total_beam_shape,
         beam_cutoff=beam_cutoff,
     )
-
-    bounding_box: bool | PrefectFuture[BoundingBox] = False
-    if fitscube_options.bounding_box:
-        # Passing the future in is what forms the barrier - every channel has to
-        # be co-added before the box that all of them share can be known. The same
-        # box is then reused for both cubes so they stay on the same pixel grid.
-        bounding_box = task_get_common_bounding_box.submit(
-            file_list=linmos_planes.image,
-            invalidate_zeros=fitscube_options.invalidate_zeros,
-        )
-
-    return linmos_planes_to_cubes(
-        linmos_planes=linmos_planes,
-        fitscube_options=fitscube_options,
-        bounding_box=bounding_box,
-        suffix_str=suffix_str,
-        total_beam_shape=total_beam_shape,
-    )
-
-
-def linmos_stokes_channel_groups_to_cubes(
-    stokes_channel_groups: Mapping[str, Collection[Collection[Path]]],
-    container: Path | None,
-    linmos_options: LinmosOptions,
-    fitscube_options: FitsCubeOptions,
-    stokesi_channel_groups: Collection[Collection[Path]] | None = None,
-    field_summary: FieldSummary | None = None,
-    suffix_str: str | None = None,
-    holofile: Path | None = None,
-    fft_bane_options: FFTBANEOptions | None = None,
-    total_beam_shape: PrefectFuture[BeamShape] | None = None,
-    beam_cutoff: float | None = None,
-    patchwork_options: PatchworkOptions | None = None,
-) -> dict[str, LinmosCubes]:
-    """As ``linmos_channel_groups_to_cubes`` for several Stokes at once, keyed
-    by Stokes. Their cubes are all trimmed to one bounding box, so every Stokes
-    shares a pixel grid. With ``patchwork_options`` patchwork co-adds the
-    channels, taking its holography file and cutoff from ``linmos_options``."""
-    stokes_planes: dict[str, LinmosPlanes] = {}
-    if patchwork_options is not None:
-        stokes_planes = patchwork_stokes_channel_groups_to_planes(
-            stokes_channel_groups=stokes_channel_groups,
-            patchwork_options=patchwork_options,
-            pb_cutoff=linmos_options.cutoff,
-            holofile=holofile or linmos_options.holofile,
-            field_summary=field_summary,
-            suffix_str=suffix_str,
-            fft_bane_options=fft_bane_options,
-            total_beam_shape=total_beam_shape,
-            beam_cutoff=beam_cutoff,
-        )
-    else:
-        assert container is not None, "linmos needs a yandasoft container"
-        for stokes, channel_groups in stokes_channel_groups.items():
-            with tags(f"stokes-{stokes}"):
-                stokes_planes[stokes] = linmos_channel_groups_to_planes(
-                    channel_groups=channel_groups,
-                    container=container,
-                    linmos_options=linmos_options,
-                    stokesi_channel_groups=stokesi_channel_groups,
-                    field_summary=field_summary,
-                    suffix_str=suffix_str,
-                    holofile=holofile,
-                    fft_bane_options=fft_bane_options,
-                    total_beam_shape=total_beam_shape,
-                    beam_cutoff=beam_cutoff,
-                )
 
     stokes_boxes: list[PrefectFuture[BoundingBox]] = []
     if fitscube_options.bounding_box:
@@ -1610,24 +1332,21 @@ def create_convolve_linmos_cubes(
     wsclean_results: Collection[WSCleanResult],
     field_options: FieldOptions,
     fitscube_options: FitsCubeOptions,
+    patchwork_options: PatchworkOptions,
     current_round: int | None = None,
     additional_linmos_suffix_str: str | None = "cube",
     holofile: Path | None = None,
     field_summary: FieldSummary | None = None,
-    patchwork_options: PatchworkOptions | None = None,
 ) -> ConvolvedLinmosCubes:
-    """Co-add the beam cubes channel by channel, each channel convolved to a
-    common resolution first. With ``patchwork_options`` patchwork co-adds them
-    in place of linmos. Either orients its holography beams by ``field_summary``."""
+    """Mosaic the beam cubes channel by channel, each channel convolved to a
+    common resolution first. The holography beams are oriented by ``field_summary``."""
     suffixes = [f"round{current_round}" if current_round is not None else "noselfcal"]
     if additional_linmos_suffix_str:
         suffixes.insert(0, additional_linmos_suffix_str)
     linmos_suffix_str = ".".join(suffixes)
 
-    # linmos co-adds a cube channel-by-channel serially, so split the beam cubes
-    # into planes and co-add each channel in parallel instead. Splitting before
-    # convolving means each channel is convolved as a single 2D plane rather
-    # than pulling the whole per-beam cube into memory for a 3D convolution.
+    # Each channel is convolved and mosaicked as a task of its own, which never
+    # pulls a whole beam cube into memory
     beam_planes = task_split_beam_cube_into_planes.map(wsclean_result=wsclean_results)  # type: ignore
     channel_groups: list[list[Path]] = task_transpose_and_sort_channel_images.submit(
         beam_channel_images=beam_planes  # type: ignore
@@ -1648,31 +1367,15 @@ def create_convolve_linmos_cubes(
         *[plane for beam_images in channel_groups for plane in beam_images]
     )
 
-    linmos_options = LinmosOptions(
-        holofile=field_options.holofile, cutoff=field_options.pb_cutoff, cleanup=True
-    )
-    if patchwork_options is not None:
-        cube_results = linmos_stokes_channel_groups_to_cubes(
-            stokes_channel_groups={"i": convolved_channel_groups},
-            container=None,
-            linmos_options=linmos_options,
-            fitscube_options=fitscube_options,
-            field_summary=field_summary,
-            suffix_str=linmos_suffix_str,
-            holofile=holofile,
-            patchwork_options=patchwork_options,
-        )["i"].futures
-    else:
-        assert field_options.yandasoft_container is not None
-        cube_results = linmos_channel_groups_to_cubes(
-            channel_groups=convolved_channel_groups,
-            container=field_options.yandasoft_container,
-            linmos_options=linmos_options,
-            fitscube_options=fitscube_options,
-            field_summary=field_summary,
-            suffix_str=linmos_suffix_str,
-            holofile=holofile,
-        ).futures
+    cube_results = linmos_stokes_channel_groups_to_cubes(
+        stokes_channel_groups={"i": convolved_channel_groups},
+        patchwork_options=patchwork_options,
+        pb_cutoff=field_options.pb_cutoff,
+        fitscube_options=fitscube_options,
+        field_summary=field_summary,
+        suffix_str=linmos_suffix_str,
+        holofile=holofile or field_options.holofile,
+    )["i"].futures
 
     # Remove the convolved planes once every cube has been formed
     remove_convolved_planes = task_remove_files_folders.submit(
@@ -1710,7 +1413,7 @@ def convolve_channel_groups_to_natural_resolution(
     """
     # Channel N has to be the same frequency in every Stokes, or a beam shared
     # across them describes nothing. Differing channelisations already misalign
-    # the Stokes I images that linmos leakage-corrects Q/U against, so this is
+    # the Stokes I images whose leakage is removed from Q/U, so this is
     # surfaced here rather than left to produce a quietly wrong mosaic.
     channels_per_stokes = {
         stokes: len(groups) for stokes, groups in stokes_channel_groups.items()
@@ -1819,7 +1522,7 @@ def convolve_mfs_beam_images_to_common_resolution(
 
 @task
 def task_create_image_mask_model(
-    image: LinmosResult | ImageSet | WSCleanResult,
+    image: ImageSet | WSCleanResult,
     image_products: AegeanOutputs | None = None,
     update_masking_options: dict[str, Any] | None = None,
 ) -> FITSMaskNames:
@@ -1837,9 +1540,7 @@ def task_create_image_mask_model(
         raise ValueError("Unsupported bkg/rms mode. ")
 
     source_image = None
-    if isinstance(image, LinmosResult):
-        source_image = image.image_fits
-    elif isinstance(image, ImageSet) and image.image is not None:
+    if isinstance(image, ImageSet) and image.image is not None:
         # TODO: By convention this is the MFS image, but this
         # needs to be made explicit
         source_image = list(image.image)[-1]

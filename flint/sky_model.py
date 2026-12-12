@@ -16,11 +16,11 @@ from capn_crunch import BaseOptions, add_options_to_parser, create_options_from_
 from scipy.optimize import curve_fit
 
 from flint.catalogue import KNOWN_REFERENCE_CATALOGUES, Catalogue
-from flint.coadd.linmos import compute_pb_rotation_alpha
 from flint.exceptions import UnusableBeamError
 from flint.logging import logger
 from flint.misc.holo import (
     BeamResponse,
+    compute_pb_rotation_alpha,
     load_beam_response,
     outside_planes,
     sample_beam_response,
@@ -1112,7 +1112,7 @@ def create_sky_model(
         except UnusableBeamError as error:
             logger.warning(f"{error}, so using a Gaussian primary beam for {ms_path}")
     # Fields can be rotated on the sky relative to the holography; alpha is the
-    # same differential rotation flint uses for linmos's ASKAP_PB.alpha option.
+    # same differential rotation flint orients a mosaic's holography beams by.
     alpha = (
         compute_pb_rotation_alpha(pol_axis=get_pol_axis_as_rad(ms=ms_path))
         if beam_response is not None

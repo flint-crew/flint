@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import astropy.units as u
 from capn_crunch import add_options_to_parser, create_options_from_parser
 from configargparse import ArgumentParser
 from eye_patch.naming import FITSMaskNames
@@ -23,14 +24,13 @@ from flint.catalogue import verify_reference_catalogues
 from flint.configuration import (
     FitsCubeOptions,
     Strategy,
-    get_mosaic_mode,
     get_options_from_strategy,
     get_patchwork_options,
     get_selfcal_mode_for_round,
     get_selfcal_round_fitscube_options,
     load_and_copy_strategy,
 )
-from flint.imager.wsclean import WSCleanResult
+from flint.imager.wsclean import WSCleanOptions, WSCleanResult
 from flint.logging import logger
 from flint.masking import consider_beam_mask_round
 from flint.ms import MS, find_mss
@@ -102,6 +102,38 @@ def _is_casda_ms(ms: MS) -> bool:
     return isinstance(extract_components_from_name(name=ms.path), CASDANameComponents)
 
 
+def _pixel_scale(scale: str) -> u.Quantity:
+    """A wsclean pixel scale as an angle, which is in degrees when no unit is named"""
+    return u.Quantity(scale.replace("asec", "arcsec").replace("amin", "arcmin"), u.deg)
+
+
+def check_stokes_v_grid(field_options: FieldOptions) -> None:
+    """patchwork removes leakage with the Stokes I image on the grid of each Stokes V image"""
+    strategy = field_options.imaging_strategy
+    stokes_i, stokes_v = (
+        WSCleanOptions().with_options(**options)
+        for options in (
+            get_options_from_strategy(
+                strategy=strategy,
+                mode="wsclean",
+                operation="selfcal",
+                round_info=field_options.rounds,
+            ),
+            get_options_from_strategy(
+                strategy=strategy, mode="wsclean", operation="stokesv"
+            ),
+        )
+    )
+    if stokes_i.size != stokes_v.size or not u.isclose(
+        _pixel_scale(stokes_i.scale), _pixel_scale(stokes_v.scale)
+    ):
+        raise ValueError(
+            "Stokes V is imaged on a different grid to the final round of Stokes I "
+            f"({stokes_v.size} pixels of {stokes_v.scale} against {stokes_i.size} of "
+            f"{stokes_i.scale}), so the leakage of Stokes I cannot be removed from it"
+        )
+
+
 def _check_field_options(
     field_options: FieldOptions, science_mss: Sequence[MS]
 ) -> None:
@@ -135,20 +167,12 @@ def _check_field_options(
             raise ValueError(
                 "casa_container needs to be set to preprocess CASDA measurement sets"
             )
-    if field_options.coadd_cubes and not field_options.yandasoft_container:
-        cube_mosaic_mode = get_mosaic_mode(
-            strategy=field_options.imaging_strategy,
-            operation="selfcal",
-            round_info=field_options.rounds,
-        )
-        if cube_mosaic_mode == "linmos":
-            raise ValueError(
-                "Unable to create linmos cubes without a yandasoft container"
-            )
     if field_options.holofile is not None and not field_options.holofile.exists():
         raise ValueError(
             f"Holography cube {field_options.holofile} is set, but does not exist"
         )
+    if field_options.stokes_v_imaging and field_options.holofile is not None:
+        check_stokes_v_grid(field_options=field_options)
     if field_options.run_skymodel_calibration:
         check_skymodel_calibration_options(
             field_options=field_options, holofiles=[field_options.holofile]
@@ -415,7 +439,7 @@ def process_science_fields(
     ms_summaries = task_describe_ms.map(ms=mss, attach_ms=True)
 
     # All imaging and self-calibration is submitted before any convolution or
-    # linmos, so that the dask scheduler favours it
+    # mosaicking, so that the dask scheduler favours it
     imaging_results: dict[int, list[PrefectFuture[WSCleanResult]]] = {
         0: image_mss(
             mss=ms_summaries,
@@ -606,15 +630,10 @@ def process_science_fields(
     # Taken before source finding updates the summary, so the cubes do not wait on it
     cube_field_summary = field_summary
 
-    # A round is co-added by patchwork if the strategy names it, and otherwise
-    # by linmos if there is a yandasoft container to run it in
     for current_round, wsclean_results in imaging_results.items():
         patchwork_options = get_patchwork_options(
             strategy=strategy, operation="selfcal", round_info=current_round
         )
-        if patchwork_options is None and not field_options.yandasoft_container:
-            continue
-
         parsets = create_convol_linmos_images(
             wsclean_results=wsclean_results,
             field_options=field_options,
@@ -647,18 +666,18 @@ def process_science_fields(
             archive_wait_for.extend(val_results)
 
     if stokes_v_results is not None:
-        stokes_v_patchwork_options = get_patchwork_options(
-            strategy=strategy, operation="stokesv"
-        )
-        if stokes_v_patchwork_options or field_options.yandasoft_container:
-            archive_wait_for.extend(
-                create_convol_linmos_images(
-                    wsclean_results=stokes_v_results,
-                    field_options=field_options.with_options(linmos_residuals=False),
-                    field_summary=field_summary,
-                    patchwork_options=stokes_v_patchwork_options,
-                )
+        archive_wait_for.extend(
+            create_convol_linmos_images(
+                wsclean_results=stokes_v_results,
+                field_options=field_options.with_options(linmos_residuals=False),
+                field_summary=field_summary,
+                patchwork_options=get_patchwork_options(
+                    strategy=strategy, operation="stokesv"
+                ),
+                # The leakage of Stokes I is removed with a holography cube
+                stokes_i_results=final_results if field_options.holofile else None,
             )
+        )
 
     if field_options.zip_ms:
         # Stokes-V imaging, when run, is the last to read each final MS

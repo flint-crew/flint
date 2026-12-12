@@ -14,28 +14,16 @@ from prefect import flow, task
 from prefect.logging import disable_run_logger
 from prefect.testing.utilities import prefect_test_harness
 
-from flint.coadd.linmos import LinmosResult
-from flint.configuration import (
-    create_default_yaml,
-    load_strategy_yaml,
-    write_strategy_to_yaml,
-)
+from flint.coadd.patchwork import MosaicResult, PatchworkOptions
 from flint.exceptions import FailedIntervalsError
 from flint.options import SubtractFieldOptions
 from flint.prefect.flows import subtract_cube_pipeline
 from flint.prefect.flows.subtract_cube_pipeline import (
-    _check_and_verify_options,
     get_parser,
     image_and_linmos_intervals,
     task_combine_all_linmos_images,
 )
 from tests.test_cube import _write_channel_image
-
-
-@pytest.fixture
-def strategy_yaml(tmp_path) -> Path:
-    """A default strategy file, which co-adds with linmos"""
-    return create_default_yaml(output_yaml=tmp_path / "strategy.yaml")
 
 
 def test_get_parser():
@@ -44,28 +32,10 @@ def test_get_parser():
     _ = get_parser()
 
 
-def test_the_yandasoft_container_is_only_needed_by_linmos(strategy_yaml, tmp_path):
-    """A strategy that co-adds with patchwork runs without a yandasoft container"""
-    wsclean_container = tmp_path / "wsclean.sif"
-    wsclean_container.touch()
-    options = SubtractFieldOptions(
-        wsclean_container=wsclean_container, imaging_strategy=strategy_yaml
-    )
-    with pytest.raises(AssertionError, match="linmos needs"):
-        _check_and_verify_options(subtract_field_options=options)
-
-    strategy = load_strategy_yaml(input_yaml=strategy_yaml)
-    strategy["subtractcube"] = {"patchwork": {}}
-    write_strategy_to_yaml(strategy=strategy, output_path=strategy_yaml)
-    _check_and_verify_options(subtract_field_options=options)
-
-
-def _linmos_results(tmp_path: Path) -> list[LinmosResult]:
-    """Three channel mosaics, as linmos leaves them"""
+def _linmos_results(tmp_path: Path) -> list[MosaicResult]:
+    """Three channel mosaics"""
     return [
-        LinmosResult(
-            cmd="linmos",
-            parset=tmp_path / f"ch{channel}_parset.txt",
+        MosaicResult(
             image_fits=_write_channel_image(
                 tmp_path
                 / f"SB1234.RACS_0000-00.ch{channel:04d}-{channel + 1:04d}.linmos.fits",
@@ -176,13 +146,12 @@ def image_intervals(
         return image_and_linmos_intervals(
             science_mss=(),
             subtract_field_options=SubtractFieldOptions(
-                wsclean_container=Path("wsclean.sif"),
-                yandasoft_container=Path("yandasoft.sif"),
-                **options,
+                wsclean_container=Path("wsclean.sif"), **options
             ),
             update_wsclean_options={},
             range_name="scan_range",
             interval_count=interval_count,
+            patchwork_options=PatchworkOptions(),
         )
 
     with prefect_test_harness(), disable_run_logger():

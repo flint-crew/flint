@@ -1173,7 +1173,7 @@ def _make_linmos_weight_cube(
     taper_per_channel: bool = False,
 ) -> Path:
     """A weight cube shaped like the one linmos writes: a primary-beam taper,
-    zero outside the ``LinmosOptions.cutoff``, and an all-zero plane for any
+    zero outside the primary beam cutoff, and an all-zero plane for any
     channel that was flagged everywhere.
 
     ``taper_per_channel`` narrows the taper with frequency, as a real primary
