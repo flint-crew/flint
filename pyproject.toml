@@ -73,6 +73,10 @@ metadata.allow-direct-references = true
 managed = true # let uv manage virtualenvs
 package = true # install package in editable mode
 
+# Test only: eye-patch from its open pull request 23. Not to be merged.
+[tool.uv.sources]
+eye-patch = { git = "https://github.com/flint-crew/eye-patch", branch = "convolve-first-flood-floor" }
+
 
 [project.optional-dependencies]
 dev = [
