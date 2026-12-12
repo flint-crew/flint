@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import astropy.units as u
 from capn_crunch import add_options_to_parser, create_options_from_parser
 from configargparse import ArgumentParser
 from eye_patch.naming import FITSMaskNames
@@ -101,6 +102,11 @@ def _is_casda_ms(ms: MS) -> bool:
     return isinstance(extract_components_from_name(name=ms.path), CASDANameComponents)
 
 
+def _pixel_scale(scale: str) -> u.Quantity:
+    """A wsclean pixel scale as an angle, which is in degrees when no unit is named"""
+    return u.Quantity(scale.replace("asec", "arcsec").replace("amin", "arcmin"), u.deg)
+
+
 def check_stokes_v_grid(field_options: FieldOptions) -> None:
     """patchwork removes leakage with the Stokes I image on the grid of each Stokes V image"""
     strategy = field_options.imaging_strategy
@@ -118,7 +124,9 @@ def check_stokes_v_grid(field_options: FieldOptions) -> None:
             ),
         )
     )
-    if (stokes_i.size, stokes_i.scale) != (stokes_v.size, stokes_v.scale):
+    if stokes_i.size != stokes_v.size or not u.isclose(
+        _pixel_scale(stokes_i.scale), _pixel_scale(stokes_v.scale)
+    ):
         raise ValueError(
             "Stokes V is imaged on a different grid to the final round of Stokes I "
             f"({stokes_v.size} pixels of {stokes_v.scale} against {stokes_i.size} of "

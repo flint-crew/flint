@@ -240,6 +240,15 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
     } == {(None, "parset"), (2, "parset")}
 
 
+def test_pixel_scale() -> None:
+    """wsclean names units its own way, and means degrees when none is named"""
+    arcsec = [
+        continuum_flow._pixel_scale(scale).to_value("arcsec")
+        for scale in ("2.5asec", "2.5arcsec", "0.5amin", "0.01")
+    ]
+    assert arcsec == pytest.approx([2.5, 2.5, 30, 36])
+
+
 def test_check_field_options_stokes_v_grid(tmp_path) -> None:
     """With a holography cube the Stokes-I leakage is removed from Stokes-V,
     which needs the two imaged on one grid"""
@@ -268,8 +277,12 @@ def test_check_field_options_stokes_v_grid(tmp_path) -> None:
         _check_field_options(field_options=field_options, science_mss=raw_mss)
 
     check({"wsclean": {"size": 6000}})
+    # The default scale of 2.5asec, written another way
+    check({"wsclean": {"size": 6000, "scale": "2.5arcsec"}})
     with pytest.raises(ValueError, match="different grid"):
         check({"wsclean": {"size": 4000}})
+    with pytest.raises(ValueError, match="different grid"):
+        check({"wsclean": {"size": 6000, "scale": "5asec"}})
 
 
 def test_check_field_options_skymodel_requirements(tmp_path, monkeypatch) -> None:
