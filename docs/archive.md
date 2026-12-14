@@ -9,7 +9,7 @@ Each destination has a method and a location:
 
 | Method | Location | What happens |
 | --- | --- | --- |
-| `copy` | an absolute folder path, or an rclone remote and bucket such as `acacia:racs-all` | `rclone copy` of the matching files to `<location>/SB<sbid>/`, keeping their paths under the field folder. rclone checks the hash of each file after copying, and will not overwrite a file that is already there and differs |
+| `copy` | an absolute folder path, or an rclone remote and bucket such as `acacia:racs-all` | `rclone copy` of the matching files to `<location>/SB<sbid>/`, keeping their paths under the field folder. rclone checks the hash of each file after copying, and will not overwrite a file that is already there and differs. It logs a one-line summary of the transfer each minute and when the copy ends |
 | `tar` | an absolute folder path | one `<location>/SB<sbid>.tar` of the matching files, with its MD5 in `SB<sbid>.tar.md5` next to it. If the tarball is already there it is left alone |
 
 Files are chosen by regular expressions. Each is matched against the whole of

@@ -370,7 +370,8 @@ def test_rclone_copy_to_a_local_folder(
     assert command[:2] == ["rclone", "copy"]
     assert "--files-from-raw" in command
     assert command[-2:] == [str(field.resolve()), str(hot)]
-    assert {"--checksum", "--immutable"} <= set(command)
+    assert {"--checksum", "--immutable", "--stats-one-line"} <= set(command)
+    assert command[command.index("--stats-log-level") + 1] == "NOTICE"
     assert hot.is_dir()
     assert hot.resolve() in call["bind_dirs"]
     assert call["read_only_bind_dirs"] == [field.resolve()]
