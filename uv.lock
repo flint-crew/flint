@@ -339,7 +339,7 @@ requires-dist = [
     { name = "dp3", marker = "extra == 'all'", specifier = ">=6.6.0" },
     { name = "dp3", marker = "extra == 'dp3'", specifier = ">=6.6.0" },
     { name = "dp3", marker = "extra == 'iono'", specifier = ">=6.6.0" },
-    { name = "eye-patch", specifier = ">=2.0.1,<3" },
+    { name = "eye-patch", specifier = ">=2.0.2,<3" },
     { name = "fitscube", extras = ["pgzip"], marker = "extra == 'dev'", specifier = ">=2.12.2" },
     { name = "fitscube-rs", extras = ["compat"], specifier = ">=2.5.0" },
     { name = "fixms", marker = "extra == 'all'", specifier = ">=0.4.0" },
@@ -1393,7 +1393,7 @@ wheels = [
 
 [[package]]
 name = "eye-patch"
-version = "2.0.1"
+version = "2.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -1403,9 +1403,9 @@ dependencies = [
     { name = "reproject" },
     { name = "scipy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/09/8f/2d5e86b967f8728acad1ada31163548110f3f5c36212880ca3f8394531ef/eye_patch-2.0.1.tar.gz", hash = "sha256:2eccf09e79ee3a43d4bb8d937d7f1273848bbe2d4b53797c91652f4aabd917f7", size = 751514, upload-time = "2026-10-22T10:03:59.347Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f3/40/975468137e809d9c43bcc14d391a21420f7e05f18d7125cbf6424d518db5/eye_patch-2.0.2.tar.gz", hash = "sha256:fea215f599c29d56f1f641a730ccde63a26a25324856dbbf3ae88651b5788a97", size = 2630723, upload-time = "2026-12-14T07:23:58.869Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/0f/f503f8f12b5daa21d0de2e211ceef1b0dcd0144dc1722ed88bd95aedfde7/eye_patch-2.0.1-py3-none-any.whl", hash = "sha256:ffccb911f2bd232e5268c02f98e7e3bb7b236d04988fe724982e6744792bafe1", size = 35030, upload-time = "2026-10-22T10:03:57.743Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/ce/89486cfa8401ef0284a582a1ba9634ab6fb250dc6b36d3ba306ff9e11db9/eye_patch-2.0.2-py3-none-any.whl", hash = "sha256:7dbbca56b4a948e8a98ffcaf203bc3865324dec3df74c6fb866a075f353ea575", size = 38868, upload-time = "2026-12-14T07:23:57.558Z" },
 ]
 
 [[package]]
