@@ -301,6 +301,10 @@ def rclone_copy(
                 str(listing),
                 "--checksum",
                 "--immutable",
+                # rclone logs its stats below its default level, so raise them to be seen
+                "--stats-one-line",
+                "--stats-log-level",
+                "NOTICE",
                 str(root),
                 location,
             ],
