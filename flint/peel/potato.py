@@ -103,7 +103,7 @@ class PotatoPeelOptions(BaseOptions):
     """Path to the potatopeel configuration file"""
     solint: float = 30
     """Solution interval to use when applying gaincal"""
-    calmode: str = "P"
+    calmode: str = "p"
     """Self-calibration mode to use (see casatasks gaincal)"""
     minpeelflux: float = 0.5
     """Minimum flux, in Jy, for the peeling procedure (image->selfcal->image)"""
