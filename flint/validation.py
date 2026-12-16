@@ -970,7 +970,7 @@ def scale_flux_alpha(
     Returns:
         float: The scaled flux density
     """
-    return flux * (freq / ref_freq) ** alpha
+    return flux * (ref_freq / freq) ** alpha
 
 
 def make_xmatch_table(
@@ -1144,7 +1144,7 @@ def load_catalogues(
         freq=rms_info.header["CRVAL3"],
         ra_col="ra",
         dec_col="dec",
-        name_col="source",
+        name_col="uuid",
         flux_col="int_flux",
         maj_col="a",
         min_col="b",
