@@ -228,12 +228,12 @@ def pulled_uris(monkeypatch):
 @pytest.mark.parametrize(
     "kwargs, suffix",
     [
-        ({}, ":v1.4.0"),
+        ({}, ":v1.5.1"),
         ({"new_tag": "v2.0.0"}, ":v2.0.0"),
         ({"new_tag": "v2.0.0", "cpu": "portable"}, ":v2.0.0"),
         ({"new_tag": "v2.0.0", "cpu": "x86-64-v3"}, ":v2.0.0-x86-64-v3"),
         ({"new_tag": "v2.0.0", "cpu": "x86-64-v4"}, ":v2.0.0-x86-64-v4"),
-        ({"cpu": "x86-64-v4"}, ":v1.4.0-x86-64-v4"),
+        ({"cpu": "x86-64-v4"}, ":v1.5.1-x86-64-v4"),
     ],
 )
 def test_download_tag_selection(tmp_path, pulled_uris, kwargs, suffix):

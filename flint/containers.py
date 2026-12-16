@@ -27,7 +27,7 @@ class FlintContainer(BaseOptions):
     """The expected file name of the container. This will be appended to the container directory path."""
     description: str | None = None
     """Short description on the purpose of the container"""
-    tag: str = "v1.4.0"
+    tag: str = "v1.5.1"
     """Tag of the container, if applicable"""
 
 
@@ -284,7 +284,7 @@ async def download_known_containers_coro(
 
     Args:
         container_directory (Path | str): Output directory to store containers. Will be created if necessary.
-        new_tag (str, optional): The tag associated with the containers to download. If None the latest image will be downloaded. Defaults to None.
+        new_tag (str, optional): The release tag of the containers to download. If None each container's default tag is used. Defaults to None.
         cpu (str, optional): CPU level to download the containers for, a ``CpuLevel`` or ``auto``. Defaults to "portable".
 
     Returns:
@@ -344,7 +344,7 @@ def download_known_containers(
 
     Args:
         container_directory (Path | str): Output directory to store containers. Will be created if necessary.
-        new_tag (str, optional): The tag associated with the containers to download. If None the latest image will be downloaded. Defaults to None.
+        new_tag (str, optional): The release tag of the containers to download. If None each container's default tag is used. Defaults to None.
         cpu (str, optional): CPU level to download the containers for, a ``CpuLevel`` or ``auto``. Defaults to "portable".
 
     Returns:
