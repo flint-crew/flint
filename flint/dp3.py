@@ -227,7 +227,10 @@ def options_to_parset(step: str, options: BaseOptions) -> dict[str, str]:
 
 
 def create_dp3_parset(
-    ms: MS, steps: list[str], output_column: str | None = None
+    ms: MS,
+    steps: list[str],
+    output_column: str | None = None,
+    model_column: str | None = None,
 ) -> dict[str, str]:
     """The parset to read a measurement set and update it in place."""
     parset = {"msin": str(ms.path), "msout": ".", "steps": f"[{','.join(steps)}]"}
@@ -235,6 +238,10 @@ def create_dp3_parset(
         parset["msin.datacolumn"] = ms.column
     if output_column:
         parset["msout.datacolumn"] = output_column
+    if model_column:
+        # The solvers' own model column reader fails if an integration is missing,
+        # see https://github.com/lofar-astron/DP3/issues/351
+        parset["msin.extradatacolumns"] = f"[{model_column}]"
 
     return parset
 
@@ -412,12 +419,13 @@ def dp3_ddecal(
     """
     ms = MS.cast(ms)
     h5parm = h5parm or ms.path.with_suffix(".ddecal.h5")
+    model_column = get_model_column(ms)
 
     run_dp3(
-        create_dp3_parset(ms, ["ddecal"])
+        create_dp3_parset(ms, ["ddecal"], model_column=model_column)
         | options_to_parset("ddecal", options or DP3DDECalOptions())
         | {
-            "ddecal.modeldatacolumns": f"[{get_model_column(ms)}]",
+            "ddecal.reusemodel": f"[{model_column}]",
             "ddecal.h5parm": str(h5parm),
         }
     )
@@ -447,12 +455,14 @@ def dp3_gaincal(
     """
     ms = MS.cast(ms)
     h5parm = h5parm or ms.path.with_suffix(".gaincal.h5")
+    model_column = get_model_column(ms)
 
-    parset = create_dp3_parset(ms, ["gaincal"], output_column=output_column)
+    parset = create_dp3_parset(
+        ms, ["gaincal"], output_column=output_column, model_column=model_column
+    )
     parset |= options_to_parset("gaincal", options or DP3GainCalOptions())
     parset |= {
-        "gaincal.usemodelcolumn": "true",
-        "gaincal.modelcolumn": get_model_column(ms),
+        "gaincal.reusemodel": model_column,
         "gaincal.parmdb": str(h5parm),
         "gaincal.applysolution": str(output_column is not None).lower(),
     }

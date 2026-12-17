@@ -83,13 +83,16 @@ def test_options_to_parset():
 
 def test_create_dp3_parset():
     ms = MS(path=Path("some.ms"), column="CORRECTED_DATA")
-    parset = create_dp3_parset(ms, ["a", "b"], output_column="NEW_DATA")
+    parset = create_dp3_parset(
+        ms, ["a", "b"], output_column="NEW_DATA", model_column="MODEL_DATA"
+    )
     assert parset == {
         "msin": "some.ms",
         "msout": ".",
         "steps": "[a,b]",
         "msin.datacolumn": "CORRECTED_DATA",
         "msout.datacolumn": "NEW_DATA",
+        "msin.extradatacolumns": "[MODEL_DATA]",
     }
     assert "msin.datacolumn" not in create_dp3_parset(MS(path=Path("some.ms")), ["a"])
 
