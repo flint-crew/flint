@@ -71,7 +71,7 @@ To run pipelines from the container on a Slurm cluster, see [Running flint from 
 
 ## Containers
 
-We separately maintain a set of required containers. Pre-built containers are hosted on [DockerHub](https://hub.docker.com/r/alecthomson/flint-containers/tags), and the underlying build scripts can be found over in the [`flint-containers` repository](https://github.com/flint-crew/flint-containers).
+We separately maintain a set of required containers. Pre-built containers are hosted on the [GitHub container registry](https://github.com/orgs/flint-crew/packages?repo_name=flint-containers), and the underlying build scripts can be found over in the [`flint-containers` repository](https://github.com/flint-crew/flint-containers).
 
 With `flint` installed, you can use the `flint_containers` CLI to download or check the required containers:
 
@@ -92,10 +92,10 @@ Each container release `{tag}` is published in three builds:
 The `-x86-64-v3` and `-x86-64-v4` builds are faster, but will not start on a CPU
 that lacks those instructions. `--cpu auto` picks the highest level the machine
 running the command supports, based on the flags in `/proc/cpuinfo`, and falls
-back to `portable` on non-x86 machines. These builds only exist for releases
-made after the [CPU-specific builds](https://github.com/flint-crew/flint-containers/pull/8)
-were added, so pass such a release with `--tag`. The default is `v1.5.1`.
-The archive stage uses the rclone container, which needs `v1.4.0` or later.
+back to `portable` on non-x86 machines.
+
+The default release is `v1.6.0`, which is also the oldest this version of `flint`
+supports. Pass `--tag` to download a newer one.
 
 ```{admonition} Caution
 :class: caution

@@ -1,6 +1,6 @@
 # Source Finding
 
-Current in `flint` [the `aegeantools` package](https://github.com/PaulHancock/Aegean) is the only source finder supported. Even so, it is only used through a container as a CLI callable and not directly accessed via its private API.
+Current in `flint` the `aegeantools` package is the only source finder supported. Even so, it is only used through a container as a CLI callable and not directly accessed via its private API. The container holds [treasure-island](https://github.com/flint-crew/treasure-island), `flint`'s version of [Aegean](https://github.com/PaulHancock/Aegean).
 
 There are two reasons where `aegeantools` is currently used:
 

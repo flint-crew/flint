@@ -27,7 +27,7 @@ class FlintContainer(BaseOptions):
     """The expected file name of the container. This will be appended to the container directory path."""
     description: str | None = None
     """Short description on the purpose of the container"""
-    tag: str = "v1.5.1"
+    tag: str = "v1.6.0"
     """Tag of the container, if applicable"""
 
 
