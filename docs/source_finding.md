@@ -11,7 +11,7 @@ There are two reasons where `aegeantools` is currently used:
 
 There are weak links to the `BANE` program packaged in `aegeantools`. The computation of the `bkg` and `rms` maps through a rolling sigma-clipping boxcar function produces reliable and easily accessible direction-dependent diagnostics. In early versions of `flint` these were used as the basis of our clean mask creation routines. The `rms` map is also used when creating a summary field figure.
 
-We note that in the latest version of `aegeantools` that there is [an ongoing bug that can lead to a deadlock issue](https://github.com/PaulHancock/Aegean/issues/198). For these reason we only expose the `cores` argument and have logic to ensure that the `stripes` `BANE` parameters it always one less than this.
+Only some of the `BANE` options are exposed.
 
 ```{literalinclude}  ../flint/source_finding/aegean.py
 :pyobject: BANEOptions

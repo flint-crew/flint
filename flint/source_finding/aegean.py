@@ -24,7 +24,7 @@ class BANEOptions(BaseOptions):
     box_size: tuple[int, int] | None = (196, 196)
     """The size of the box in pixels"""
     cores: int = 12
-    """Number of cores to use. The number of stripes will be less than this number."""
+    """Number of cores to use"""
     flint_use_fft: bool = False
     """Use flint's FFT BANE (``flint.bane``) instead of the container's BANE, rejecting pixels beyond 3 sigma as BANE does and with a tophat kernel for its box. ``grid_size`` and ``box_size`` are translated to it, with the step capped at 4, and ``cores`` is not used"""
 
@@ -62,10 +62,8 @@ class AegeanOutputs(NamedTuple):
 
 def _get_bane_command(image: Path, bane_options: BANEOptions) -> str:
     """Create the BANE command to run"""
-    # The stripes is purposely set lower than the cores due to an outstanding bane bug that can cause a deadlock.
     cores = max(1, bane_options.cores)
-    stripes = max(1, cores - 1)
-    bane_command_str = f"BANE {image!s} --cores {cores} --stripes {stripes} "
+    bane_command_str = f"BANE {image!s} --cores {cores} "
     if bane_options.grid_size:
         bane_command_str += (
             f"--grid {bane_options.grid_size[0]} {bane_options.grid_size[1]} "
