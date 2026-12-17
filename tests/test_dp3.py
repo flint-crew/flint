@@ -83,13 +83,16 @@ def test_options_to_parset():
 
 def test_create_dp3_parset():
     ms = MS(path=Path("some.ms"), column="CORRECTED_DATA")
-    parset = create_dp3_parset(ms, ["a", "b"], output_column="NEW_DATA")
+    parset = create_dp3_parset(
+        ms, ["a", "b"], output_column="NEW_DATA", model_column="MODEL_DATA"
+    )
     assert parset == {
         "msin": "some.ms",
         "msout": ".",
         "steps": "[a,b]",
         "msin.datacolumn": "CORRECTED_DATA",
         "msout.datacolumn": "NEW_DATA",
+        "msin.extradatacolumns": "[MODEL_DATA]",
     }
     assert "msin.datacolumn" not in create_dp3_parset(MS(path=Path("some.ms")), ["a"])
 
@@ -242,6 +245,13 @@ def test_dp3_solve_apply(corrupted_ms, options):
     ms = dp3_solve_apply(corrupted_ms, options)
     assert ms.column == "CORRECTED_DATA"
     assert ms.h5parm is None
+    assert_corrected_matches_model(ms)
+
+
+@pytest.mark.parametrize("options", [DP3DDECalOptions(), DP3GainCalOptions()])
+def test_dp3_solve_apply_missing_integration(missing_integration, options):
+    """DP3 fills the gap with a time slot that has no rows, so no model to read"""
+    ms = dp3_solve_apply(missing_integration, options)
     assert_corrected_matches_model(ms)
 
 
