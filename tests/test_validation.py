@@ -11,6 +11,7 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from flint.catalogue import Catalogue
 from flint.utils import get_packaged_resource_path
 from flint.validation import (
     RMSImageInfo,
@@ -20,7 +21,10 @@ from flint.validation import (
     get_parser,
     get_rms_image_info,
     get_source_counts,
+    load_catalogues,
     make_validator_axes_layout,
+    make_xmatch_table,
+    match_nearest_neighbour,
     plot_rms_map,
     plot_source_counts,
 )
@@ -174,3 +178,42 @@ def test_expected_namedtuple_get():
     assert test.__getattribute__("a") == 1
     assert test.__getattribute__("b") == "123"
     assert test.__getattribute__("c") == 1.23
+
+
+def test_xmatch_table(comp_path, rms_path, tmp_path, monkeypatch):
+    """Cross-match to a reference that agrees perfectly once scaled in frequency"""
+    rms_info = get_rms_image_info(rms_path)
+    reference = Table.read(comp_path)["ra", "dec", "int_flux"]
+    reference["name"] = np.arange(len(reference))
+    reference["int_flux"] *= (1.4e9 / rms_info.header["CRVAL3"]) ** -0.8
+    reference_info = Catalogue(
+        survey="NVSS",
+        file_name="nvss.fits",
+        freq=1.4e9,
+        ra_col="ra",
+        dec_col="dec",
+        name_col="name",
+        flux_col="int_flux",
+        maj_col="None",
+        min_col="None",
+        pa_col="None",
+    )
+    monkeypatch.setattr(
+        "flint.validation.load_known_catalogue",
+        lambda **kwargs: (reference, reference_info),
+    )
+    catalogues, tables = load_catalogues(
+        source_catalogue_path=comp_path,
+        reference_catalogue_directory=tmp_path,
+        askap_survey_name="ASKAP",
+        rms_info=rms_info,
+    )
+
+    pair = (tables.askap, tables.nvss, catalogues.askap, catalogues.nvss)
+    xmatch, _ = make_xmatch_table(
+        *pair, match_result=match_nearest_neighbour(*pair), output_path=tmp_path
+    )
+
+    assert len(xmatch) == len(tables.askap)
+    assert len(set(xmatch["Component_ID"])) == len(xmatch)
+    assert np.allclose(xmatch["Flux_Ratio_AlphaCorr"], 1)
