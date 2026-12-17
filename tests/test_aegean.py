@@ -59,7 +59,9 @@ def test_bane_options():
 
     assert isinstance(bane_str, str)
 
-    expected = f"BANE this/is/a/test.fits --cores {bane_opts.cores} --stripes {bane_opts.cores - 1} --grid 20 10 --box 2 1"
+    expected = (
+        f"BANE this/is/a/test.fits --cores {bane_opts.cores} --grid 20 10 --box 2 1"
+    )
     assert expected == bane_str
 
 
@@ -74,14 +76,14 @@ def test_bane_options_with_defaults():
 
     assert isinstance(bane_str, str)
 
-    expected = f"BANE this/is/a/test.fits --cores {bane_opts.cores} --stripes {bane_opts.cores - 1}"
+    expected = f"BANE this/is/a/test.fits --cores {bane_opts.cores}"
     assert expected == bane_str
 
     bane_opts = BANEOptions(box_size=(3, 5), grid_size=None)
     bane_str = _get_bane_command(
         image=Path("this/is/a/test.fits"), bane_options=bane_opts
     )
-    expected = f"BANE this/is/a/test.fits --cores {bane_opts.cores} --stripes {bane_opts.cores - 1} --box 3 5"
+    expected = f"BANE this/is/a/test.fits --cores {bane_opts.cores} --box 3 5"
     assert expected == bane_str
 
 
