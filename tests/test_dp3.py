@@ -245,6 +245,13 @@ def test_dp3_solve_apply(corrupted_ms, options):
     assert_corrected_matches_model(ms)
 
 
+@pytest.mark.parametrize("options", [DP3DDECalOptions(), DP3GainCalOptions()])
+def test_dp3_solve_apply_missing_integration(missing_integration, options):
+    """DP3 fills the gap with a time slot that has no rows, so no model to read"""
+    ms = dp3_solve_apply(missing_integration, options)
+    assert_corrected_matches_model(ms)
+
+
 def test_add_output_column_after_renames(corrupted_ms):
     """A renamed column keeps its data manager's name, which the next column must not reuse"""
     for _ in range(3):

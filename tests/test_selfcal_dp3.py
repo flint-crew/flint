@@ -118,6 +118,20 @@ def test_dp3_selfcal_ms_options(selfcal_ms):
     assert get_soltabs(cal_ms.path.with_suffix(".h5")) == ["amplitude000", "phase000"]
 
 
+@pytest.mark.parametrize(
+    "mode, options",
+    [("dp3gaincal", {"caltype": "diagonal"}), ("dp3ddecal", {"mode": "diagonal"})],
+)
+@pytest.mark.usefixtures("missing_integration")
+def test_dp3_selfcal_ms_missing_integration(selfcal_ms, mode, options):
+    """The empty time slot has no good solutions, which must not spoil the rest"""
+    cal_ms = dp3_selfcal_ms(selfcal_ms, mode=mode, update_dp3_options=options)
+
+    assert_corrected_matches_model(cal_ms)
+    with table(str(cal_ms.path), ack=False) as tab:
+        assert np.allclose(tab.getcol("WEIGHT"), 1.0, atol=1e-2)
+
+
 def test_dp3_selfcal_ms_reuses_solutions(selfcal_ms, monkeypatch):
     """An h5parm left by an earlier attempt is applied without solving again"""
     dp3_selfcal_ms(selfcal_ms, selfcal_round=1)

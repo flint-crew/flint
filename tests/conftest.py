@@ -134,3 +134,14 @@ def corrupted_ms(ms_example: Path) -> MS:
         tab.putcol("FLAG", np.zeros(model.shape, dtype=bool))
 
     return MS(path=ms_example, column="DATA", model_column="MODEL_DATA")
+
+
+@pytest.fixture
+def missing_integration(corrupted_ms: MS) -> MS:
+    """The corrupted MS, changed in place to look like the integration before its last is missing."""
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        times = tab.getcol("TIME")
+        times[times == times.max()] += tab.getcell("INTERVAL", 0)
+        tab.putcol("TIME", times)
+
+    return corrupted_ms
