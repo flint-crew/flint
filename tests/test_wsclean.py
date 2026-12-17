@@ -38,9 +38,10 @@ from flint.imager.wsclean import (
     remove_wsclean_outputs,
     run_wsclean_imager,
     verify_wsclean_outputs,
+    wsclean_imager,
     wsclean_output_path,
 )
-from flint.imageset import split_and_get_image_set
+from flint.imageset import ImageSet, split_and_get_image_set
 from flint.naming import create_imaging_name_prefix
 from flint.options import MS, FitsCubeOptions
 from tests.test_cube import _write_channel_image
@@ -592,6 +593,20 @@ def test_run_wsclean_imager_clears_earlier_outputs(tmp_path: Path, monkeypatch):
     assert fits.getdata(mfs_image).squeeze()[0, 0] == 0.0
     assert other_settings.exists()
     assert other_settings not in image_set.image
+
+
+def test_wsclean_imager_accepts_a_single_ms(tmp_path: Path, monkeypatch):
+    """A lone MS, as the CLI passes, is imaged like a list of one"""
+    image_set = ImageSet(prefix="flint", image=[])
+    monkeypatch.setattr(
+        "flint.imager.wsclean.run_wsclean_imager", lambda **kwargs: image_set
+    )
+    ms = MS(path=tmp_path / "SB56289.RACS_1041+18.beam15.ms", column="DATA")
+
+    result = wsclean_imager(ms=ms, wsclean_container=tmp_path / "wsclean.sif")
+
+    assert [result_ms.path for result_ms in result.ms_list] == [ms.path]
+    assert result.image_set == image_set
 
 
 @pytest.mark.parametrize("suffix", ["racs_all", "pol-v2", "v2.1"])

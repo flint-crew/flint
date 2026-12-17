@@ -1044,7 +1044,6 @@ def wsclean_imager(
     """
 
     ms_list: list[MS] = standardise_ms_to_list_ms(ms=ms)
-    assert isinstance(ms, list), f"Should be list, got {ms}"
     assert all(isinstance(_ms, MS) for _ms in ms_list)
 
     # Help out the linter
