@@ -36,8 +36,10 @@ jobs:
     name: Check Python ${{ matrix.python-version }} on ${{ matrix.runs-on }}
     runs-on: ${{ matrix.runs-on }}
     needs: [pre-commit]
-    # The newest stable Python is an early warning only
-    continue-on-error: ${{ matrix.python-version == 'latest' }}
+    # The newest stable Python is an early warning only. 3.14 is too until DP3
+    # releases 3.14 wheels (only its 6.7.0 pre-releases have them).
+    continue-on-error:
+      ${{ matrix.python-version == 'latest' || matrix.python-version == '3.14' }}
     strategy:
       fail-fast: false
       matrix:

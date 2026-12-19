@@ -26,11 +26,13 @@ pip install -e .
 
 ## Python support
 
-We are currently supporting Python >=3.11,<3.14, which is enforced in the `pyproject.toml`:
+We are currently supporting Python >=3.11, which is enforced in the `pyproject.toml`:
 
 ```toml
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11"
 ```
+
+The `dp3` extra (also pulled in by `iono` and `all`) has no Python 3.14 wheels until DP3 6.7.0 is released.
 
 ## External Dependencies
 
