@@ -100,7 +100,8 @@ casa =[
     "fixms>=0.4.0"
 ]
 rmsynth = [
-    "rm-lite==2026.9.14",
+    "rm-lite[io]==2026.12.5",
+    "numba>=0.68", # rm-lite compiles np.nanargmin, which older numba cannot
 ]
 dp3 = [
     "dp3>=6.6.0",

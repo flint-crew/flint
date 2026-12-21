@@ -224,7 +224,7 @@ def run_rmsynth_3d(
             # Only consulted when no Stokes I error cube is given: rm-lite
             # refuses a stokes_i_snr_cut it has no error to measure against.
             "estimate_stokes_i_noise": rmsynth_options.estimate_stokes_i_noise,
-            "compute_model_error": rmsynth_options.compute_model_error,
+            "model_error": rmsynth_options.model_error,
             "n_error_samples": rmsynth_options.n_error_samples,
         }
         if stokes_cubes.i_path is not None
@@ -1085,7 +1085,7 @@ def write_rm_products(
                 np.float32
             )
 
-    # stokes_i_alpha_error_map is None unless compute_model_error gives the fit
+    # stokes_i_alpha_error_map is None unless model_error gives the fit
     # something to propagate; the other maps are None only if the Stokes I fit
     # didn't run at all. Skip whichever are None rather than feeding them to
     # dask.compute/FITS writers.
