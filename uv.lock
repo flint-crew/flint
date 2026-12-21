@@ -275,7 +275,6 @@ all = [
     { name = "fixms" },
     { name = "h5py" },
     { name = "keyrings-alt" },
-    { name = "numba" },
     { name = "python-casacore" },
     { name = "rm-lite", extra = ["io"] },
     { name = "spinifex" },
@@ -322,7 +321,6 @@ iono = [
     { name = "spinifex" },
 ]
 rmsynth = [
-    { name = "numba" },
     { name = "rm-lite", extra = ["io"] },
 ]
 
@@ -359,8 +357,6 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'" },
     { name = "myst-parser", marker = "extra == 'dev'" },
     { name = "numba" },
-    { name = "numba", marker = "extra == 'all'", specifier = ">=0.68" },
-    { name = "numba", marker = "extra == 'rmsynth'", specifier = ">=0.68" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "pandas" },
     { name = "pre-commit", marker = "extra == 'dev'" },
@@ -378,8 +374,8 @@ requires-dist = [
     { name = "racs-tools", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "radio-beam", specifier = ">=0.3.4" },
     { name = "reproject", specifier = ">=0.10" },
-    { name = "rm-lite", extras = ["io"], marker = "extra == 'all'", specifier = "==2026.12.5" },
-    { name = "rm-lite", extras = ["io"], marker = "extra == 'rmsynth'", specifier = "==2026.12.5" },
+    { name = "rm-lite", extras = ["io"], marker = "extra == 'all'", specifier = "==2026.12.6" },
+    { name = "rm-lite", extras = ["io"], marker = "extra == 'rmsynth'", specifier = "==2026.12.6" },
     { name = "rocket-fft" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scipy" },
@@ -4010,7 +4006,7 @@ wheels = [
 
 [[package]]
 name = "rm-lite"
-version = "2026.12.5"
+version = "2026.12.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -4022,9 +4018,9 @@ dependencies = [
     { name = "scipy" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/1b/28129d5248f4649e3c210ea77864e42c0fd49da886b42281e734168a386f/rm_lite-2026.12.5.tar.gz", hash = "sha256:18ccaf7b4a11b2e0a0d92b2f6c1506421b0ae672ff7c9cd8ea1911fbe837c57e", size = 637048, upload-time = "2026-12-21T08:51:23.703Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/86/41/da94980edc8ec082df7b5cd0396c144487c0afb120297e5656c77a65b8cc/rm_lite-2026.12.6.tar.gz", hash = "sha256:cc52175911787c2294a71bcfa75bc45f001bfa49e0fc8c89e0b98f296b44bbdf", size = 637263, upload-time = "2026-12-21T09:24:53.51Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/f4/ef5175d1c3829b8381903716abd3fc6a6b0e439a360fb5c3ad7700560b58/rm_lite-2026.12.5-py3-none-any.whl", hash = "sha256:37e2685f09b59ae142ecdf2c25becbecd286947ba8681f580a611f485c560f57", size = 275409, upload-time = "2026-12-21T08:51:22.383Z" },
+    { url = "https://files.pythonhosted.org/packages/20/31/1b7159e440f066c77e8139f00591a420ddc184039e1c6acadf43345728da/rm_lite-2026.12.6-py3-none-any.whl", hash = "sha256:52dd723c24dd06e4b3589d91149ed015a707b9c567e80d353ebda58f20975246", size = 275409, upload-time = "2026-12-21T09:24:52.094Z" },
 ]
 
 [package.optional-dependencies]
