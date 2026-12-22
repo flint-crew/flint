@@ -374,8 +374,8 @@ requires-dist = [
     { name = "racs-tools", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "radio-beam", specifier = ">=0.3.4" },
     { name = "reproject", specifier = ">=0.10" },
-    { name = "rm-lite", extras = ["io"], marker = "extra == 'all'", specifier = "==2026.12.6" },
-    { name = "rm-lite", extras = ["io"], marker = "extra == 'rmsynth'", specifier = "==2026.12.6" },
+    { name = "rm-lite", extras = ["io"], marker = "extra == 'all'", specifier = ">=0.33,<0.34" },
+    { name = "rm-lite", extras = ["io"], marker = "extra == 'rmsynth'", specifier = ">=0.33,<0.34" },
     { name = "rocket-fft" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scipy" },
@@ -4006,7 +4006,7 @@ wheels = [
 
 [[package]]
 name = "rm-lite"
-version = "2026.12.6"
+version = "0.33.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -4018,9 +4018,9 @@ dependencies = [
     { name = "scipy" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/86/41/da94980edc8ec082df7b5cd0396c144487c0afb120297e5656c77a65b8cc/rm_lite-2026.12.6.tar.gz", hash = "sha256:cc52175911787c2294a71bcfa75bc45f001bfa49e0fc8c89e0b98f296b44bbdf", size = 637263, upload-time = "2026-12-21T09:24:53.51Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2d/d9/fe6d4dc74381d4c33e02744325dfe2b23a5c6e035bbe53e0754759d0ac9f/rm_lite-0.33.0.tar.gz", hash = "sha256:bff9df5601bd93ed095f51e251e4799039b9ece7c6537f168c768e09889c499b", size = 642394, upload-time = "2026-12-22T05:42:20.441Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/20/31/1b7159e440f066c77e8139f00591a420ddc184039e1c6acadf43345728da/rm_lite-2026.12.6-py3-none-any.whl", hash = "sha256:52dd723c24dd06e4b3589d91149ed015a707b9c567e80d353ebda58f20975246", size = 275409, upload-time = "2026-12-21T09:24:52.094Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/12/2a91fae4fa7156ec50e26b0d241d977885efcbeb5441b11cb65e0b166552/rm_lite-0.33.0-py3-none-any.whl", hash = "sha256:19a970fcce7fc8951a4aa4695ce000575df99c3434372b0661f057ceca907744", size = 277037, upload-time = "2026-12-22T05:42:19.088Z" },
 ]
 
 [package.optional-dependencies]
