@@ -43,12 +43,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # TODO: Restore 3.14 once DP3 6.7.0 is released
+        python-version: ["3.11", "3.12", "3.13"] # "3.14"
         # ubuntu-latest (26.04) lacks libfuse3-3, which the apptainer .deb needs
         runs-on: [ubuntu-24.04]
-        include:
-          - python-version: latest
-            runs-on: ubuntu-24.04
+        # TODO: Restore latest once DP3 has wheels for it (6.7.0 stops at 3.14)
+        # include:
+        #   - python-version: latest
+        #     runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v7
