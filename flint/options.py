@@ -388,10 +388,10 @@ class RMSynthOptions(BaseOptions):
     """How the inverse-variance weights follow the Stokes I division. 'global' uses one field-wide power law, so every pixel shares one RMSF; 'per_pixel' uses each pixel's own model, for the most SNR but an RMSF that varies with spectral index; None keeps 1/sigma^2. Only used with a Stokes I cube and a noise-based weight_type"""
     stokes_i_weight_alpha: float | Literal["auto"] = "auto"
     """Spectral index of the field-wide power law, or 'auto' to fit it to the field's mean Stokes I. Pin it to give several fields one RMSF"""
-    compute_model_error: bool = False
-    """Monte-Carlo the Stokes I fit's per-pixel model error via n_error_samples resamples. Only used if a Stokes I cube is given"""
+    model_error: Literal["monte_carlo", "linear"] | None = None
+    """Propagate the Stokes I fit's covariance to a per-pixel model error: 'monte_carlo' draws n_error_samples parameter sets, 'linear' uses the model's Jacobian. None skips it. Only used if a Stokes I cube is given"""
     n_error_samples: int = 1000
-    """Monte-Carlo resamples used by compute_model_error"""
+    """Draws used by model_error='monte_carlo'"""
     debias_moments: bool = False
     """Also compute a debiased (via rm_lite's debias_fdf) moment set per requested FDF, written with a '.debiased' suffix."""
     debias_filter_size: int = 5

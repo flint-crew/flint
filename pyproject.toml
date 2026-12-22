@@ -100,7 +100,7 @@ casa =[
     "fixms>=0.4.0"
 ]
 rmsynth = [
-    "rm-lite==2026.9.14",
+    "rm-lite[io]>=0.33,<1",
 ]
 dp3 = [
     "dp3>=6.6.0",
