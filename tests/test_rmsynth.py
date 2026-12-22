@@ -600,7 +600,7 @@ def test_fdf_no_i_reuses_the_corrected_runs_zarr_stores(
 ) -> None:
     """The run without Stokes I reads the stores the corrected run wrote, and
     gives the FDF it would have given from the FITS cubes."""
-    import rm_lite.tools_3d.rmsynth as rmsynth_3d_mod
+    import dafits.zarr
 
     from flint.prefect.flows.rmsynth_pipeline import _zarr_store_or_cube
 
@@ -621,13 +621,13 @@ def test_fdf_no_i_reuses_the_corrected_runs_zarr_stores(
     )
 
     converted: list[Path] = []
-    convert = rmsynth_3d_mod.fits_cube_to_zarr
+    convert = dafits.zarr.fits_to_zarr
 
     def counting(fits_file, *args, **kwargs):
         converted.append(Path(fits_file))
         return convert(fits_file, *args, **kwargs)
 
-    monkeypatch.setattr(rmsynth_3d_mod, "fits_cube_to_zarr", counting)
+    monkeypatch.setattr(dafits.zarr, "fits_to_zarr", counting)
     from_stores = _run_rmsynth_3d(
         stokes_q_cube=_zarr_store_or_cube(stokes_q_cube),
         stokes_u_cube=_zarr_store_or_cube(stokes_u_cube),
@@ -2226,9 +2226,11 @@ def test_fused_faraday_maps_match_the_per_map_path(per_pixel_noise: bool) -> Non
         (peaks, FaradayPeaks._fields),
     ):
         for field in fields:
+            actual = np.asarray(fused[field].compute())
+            # faraday_maps keeps the cube's precision; the per-map path may not
             expected = np.asarray(da.asarray(getattr(source, field)).compute())
             np.testing.assert_array_equal(
-                np.asarray(fused[field].compute()), expected, err_msg=field
+                actual, expected.astype(actual.dtype), err_msg=field
             )
 
 
