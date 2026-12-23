@@ -1043,6 +1043,7 @@ def write_rm_products(
             fdf_units=fdf_units_for(label),
             lam_sq_0_m2=synth_results.lam_sq_0_m2,
             lambda_sq_arr_m2=synth_results.lambda_sq_arr_m2,
+            lambda_sq_spread_m2=synth_results.lambda_sq_spread_map,
             fdf_noise=synth_results.theoretical_noise.fdf_error_noise,
             moment_threshold=moment_threshold,
         )
