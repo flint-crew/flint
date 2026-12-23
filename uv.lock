@@ -459,8 +459,8 @@ requires-dist = [
     { name = "racs-tools", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "radio-beam", specifier = ">=0.3.4" },
     { name = "reproject", specifier = ">=0.10" },
-    { name = "rm-lite", extras = ["io"], marker = "extra == 'all'", specifier = ">=0.33,<1" },
-    { name = "rm-lite", extras = ["io"], marker = "extra == 'rmsynth'", specifier = ">=0.33,<1" },
+    { name = "rm-lite", extras = ["io"], marker = "extra == 'all'", specifier = ">=0.33.2,<1" },
+    { name = "rm-lite", extras = ["io"], marker = "extra == 'rmsynth'", specifier = ">=0.33.2,<1" },
     { name = "rocket-fft" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scipy" },
@@ -4878,7 +4878,7 @@ wheels = [
 
 [[package]]
 name = "rm-lite"
-version = "0.33.1"
+version = "0.33.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -4890,9 +4890,9 @@ dependencies = [
     { name = "scipy" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0d/13/468457ddd71a03223516809a53e924ec68af0c2d43556d659995d4112d96/rm_lite-0.33.1.tar.gz", hash = "sha256:1bc48de39c1d92086b60e07d7789a2d88ba1974ff147aa31c444d792139405e7", size = 642722, upload-time = "2026-12-22T07:01:06.456Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/e9/153f1ec125a07df40dcf16fdf4f5c7e032aad9e5cbcf0e07bcc94925e730/rm_lite-0.33.2.tar.gz", hash = "sha256:8910fefb0350e8eaf8734e689bc05035d9350798da9fc4499381c696f426fd3c", size = 648468, upload-time = "2026-12-23T05:37:59.855Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9c/d1/03f2999a7fdc311620cbdadbe75d16e3f63ff6b4aa1ee9a504bb20076f44/rm_lite-0.33.1-py3-none-any.whl", hash = "sha256:9c9f5eb01c2064ea846cebc8a167be54df34d980d723e691e8510b212aa49082", size = 277111, upload-time = "2026-12-22T07:01:04.93Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/4a/780060daafc577d09c33bb7f69b904b48e141e046a60aa9f1aee95e4ef68/rm_lite-0.33.2-py3-none-any.whl", hash = "sha256:994e4fa2a49c97dcc24b87608147a3288d33d6ca9c5eced785a73ac3f60ec240", size = 279269, upload-time = "2026-12-23T05:37:58.274Z" },
 ]
 
 [package.optional-dependencies]

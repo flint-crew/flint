@@ -2289,3 +2289,43 @@ def test_peak_maps_are_written_per_rmsf(
     mom0_header = fits.getheader(Path(f"{output_prefix}.fdf.clean.mom0.fits"))
     assert peak_header["BUNIT"] == "Jy/beam/RMSF"
     assert mom0_header["BUNIT"] == "Jy/beam"
+
+
+def test_rm_errors_count_the_channels_each_pixel_has(
+    tmp_path: Path, qu_cubes: tuple[Path, Path]
+) -> None:
+    """The primary beam narrows with frequency, so pixels weight channels differently."""
+    stokes_q_cube, stokes_u_cube = qu_cubes
+    weight_cubes = {
+        stokes: _make_linmos_weight_cube(tmp_path, stokes, taper_per_channel=True)
+        for stokes in "qu"
+    }
+    output_prefix = tmp_path / "test_field"
+
+    _synth_and_write(
+        stokes_q_cube=stokes_q_cube,
+        stokes_u_cube=stokes_u_cube,
+        stokes_q_weight_cube=weight_cubes["q"],
+        stokes_u_weight_cube=weight_cubes["u"],
+        rmsynth_options=RMSynthOptions(),
+        rmclean_options=RMCleanOptions(),
+        cube_products=[],
+        moment_products=[],
+        peak_products=["clean"],
+        output_prefix=output_prefix,
+    )
+
+    peak_pi, peak_pi_error, peak_rm_error = (
+        fits.getdata(Path(f"{output_prefix}.fdf.clean.{name}.fits"))
+        for name in ("peak_pi", "peak_pi_error", "peak_rm_error")
+    )
+    weights = fits.getdata(weight_cubes["q"]).astype(np.float64)
+    lambda_sq_m2 = (299792458.0 / np.linspace(700e6, 1300e6, N_CHAN)) ** 2
+    lambda_sq_m2 = np.broadcast_to(lambda_sq_m2[:, None, None], weights.shape)
+    mean_m2 = np.average(lambda_sq_m2, axis=0, weights=weights)
+    spread_m2 = np.sqrt(
+        np.average((lambda_sq_m2 - mean_m2) ** 2, axis=0, weights=weights)
+    )
+    np.testing.assert_allclose(
+        peak_rm_error, peak_pi_error / (2 * peak_pi * spread_m2), rtol=1e-3
+    )
