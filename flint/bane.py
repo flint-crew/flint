@@ -228,14 +228,25 @@ def bilinear_upsample(
     (y0, y1, wy), (x0, x1, wx) = axes[0], axes[1]
 
     out = np.empty(shape, dtype=np.float32)
-    for i in nb.prange(shape[0]):
-        a, b, fy = y0[i], y1[i], wy[i]
-        for j in range(shape[1]):
-            c, d, fx = x0[j], x1[j], wx[j]
-            # As weights, since the difference of two large values can overflow float32
-            top = (1 - fx) * grid[a, c] + fx * grid[a, d]
-            bottom = (1 - fx) * grid[b, c] + fx * grid[b, d]
-            out[i, j] = (1 - fy) * top + fy * bottom
+    n_chunks = 64
+    for chunk in nb.prange(n_chunks):
+        # Rows between the same two grid rows share their interpolation along x
+        top, bottom = np.empty(shape[1]), np.empty(shape[1])
+        previous = -1
+        for i in range(
+            shape[0] * chunk // n_chunks, shape[0] * (chunk + 1) // n_chunks
+        ):
+            a, b, fy = y0[i], y1[i], wy[i]
+            if a != previous:
+                for j in range(shape[1]):
+                    c, d, fx = x0[j], x1[j], wx[j]
+                    # As weights, since the difference of two large values can
+                    # overflow float32
+                    top[j] = (1 - fx) * grid[a, c] + fx * grid[a, d]
+                    bottom[j] = (1 - fx) * grid[b, c] + fx * grid[b, d]
+                previous = a
+            for j in range(shape[1]):
+                out[i, j] = (1 - fy) * top[j] + fy * bottom[j]
     return out
 
 
@@ -326,7 +337,8 @@ def local_seed(
     step: int,
     box: int,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Background and RMS maps from the clipped statistics of overlapping boxes.
+    """Background and RMS every `step` pixels, from the clipped statistics of
+    overlapping boxes.
 
     What the first round clips against. Anything of either sign covering a
     small part of a box is clipped as a source, and a loud region filling most
@@ -342,12 +354,7 @@ def local_seed(
         _, nearest = ndimage.distance_transform_edt(unmeasured, return_indices=True)
         median, sigma = median[tuple(nearest)], sigma[tuple(nearest)]
 
-    with PARALLEL_KERNEL_LOCK:
-        background, rms = [
-            bilinear_upsample(grid, step // 2, step, image.shape)
-            for grid in (median, sigma)
-        ]
-    return background, rms
+    return median, sigma
 
 
 def bane_round(
@@ -356,14 +363,13 @@ def bane_round(
     background: NDArray[np.float32],
     rms: NDArray[np.float32],
     kernel: NDArray[np.float32],
-    step_size_pix: int,
     clip_sigma: float,
     rng: np.random.Generator,
     round_number: int,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Clip sources against `background` and `rms`, refill them with noise, smooth"""
     with np.errstate(invalid="ignore", divide="ignore"):
-        # In place, to hold one full-size temporary rather than three
+        # In place, to hold one temporary rather than three
         deviation = image - background
         np.abs(deviation, out=deviation)
         deviation /= rms
@@ -383,39 +389,15 @@ def bane_round(
         + rng.normal(loc=0, scale=1, size=n_source) * rms[source_mask]
     )
 
-    y_slice, x_slice = (
-        _downsample_slices(image.shape, step_size_pix)
-        if step_size_pix > 0
-        else (slice(None), slice(None))
+    smooth_background, smooth_rms = bane_fft(
+        clipped, kernel, (~nan_mask).astype(np.float32)
     )
-    downsampled = np.ascontiguousarray(clipped[y_slice, x_slice])
-    round_valid = (~nan_mask[y_slice, x_slice]).astype(np.float32)
-
-    # pad_reflect has no bounds checks, so would read off the end instead
-    if any(pad >= length for pad, length in zip(kernel.shape, downsampled.shape)):
-        msg = (
-            f"A {kernel.shape} kernel does not fit the {downsampled.shape} image it "
-            "smooths. Lower step_size so less is downsampled away, or box_size "
-            "for a smaller kernel."
-        )
-        raise ValueError(msg)
-
-    del clipped, source_mask
-
-    smooth_background, smooth_rms = bane_fft(downsampled, kernel, round_valid)
 
     # An RMS of zero makes every pixel there look infinitely significant, so a node
     # with nothing usable keeps what this round was given
     unmeasured = ~(smooth_rms > 0)
-    smooth_background[unmeasured] = background[y_slice, x_slice][unmeasured]
-    smooth_rms[unmeasured] = rms[y_slice, x_slice][unmeasured]
-
-    if step_size_pix > 0:
-        with PARALLEL_KERNEL_LOCK:
-            smooth_background, smooth_rms = [
-                bilinear_upsample(grid, step_size_pix, step_size_pix, image.shape)
-                for grid in (smooth_background, smooth_rms)
-            ]
+    smooth_background[unmeasured] = background[unmeasured]
+    smooth_rms[unmeasured] = rms[unmeasured]
 
     return smooth_background, smooth_rms
 
@@ -439,7 +421,7 @@ def robust_bane(
     beam when one is needed, gets blank maps. The RMS is blank wherever it has
     nothing to measure, as with a plane of one value, and is otherwise positive.
 
-    Peaks at roughly five times the plane in memory.
+    Peaks at roughly three times the plane in memory.
 
     Args:
         image (NDArray[np.float32]): The image plane to measure
@@ -477,25 +459,67 @@ def robust_bane(
         blank = np.full_like(image, np.nan, dtype=np.float32)
         return blank, blank.copy()
 
-    background, rms = local_seed(
-        image=image,
-        nan_mask=nan_mask,
-        step=step_size_pix if step_size_pix > 0 else kernel.shape[0] // 2,
-        box=kernel.shape[0] * max(step_size_pix, 1) // 2,
+    # Only the pixels that are smoothed are clipped, so the rounds never see the rest
+    y_slice, x_slice = (
+        _downsample_slices(image.shape, step_size_pix)
+        if step_size_pix > 0
+        else (slice(None), slice(None))
     )
+    downsampled = np.ascontiguousarray(image[y_slice, x_slice])
+    downsampled_nan_mask = np.ascontiguousarray(nan_mask[y_slice, x_slice])
+
+    # pad_reflect has no bounds checks, so would read off the end instead
+    if any(pad >= length for pad, length in zip(kernel.shape, downsampled.shape)):
+        msg = (
+            f"A {kernel.shape} kernel does not fit the {downsampled.shape} image it "
+            "smooths. Lower step_size so less is downsampled away, or box_size "
+            "for a smaller kernel."
+        )
+        raise ValueError(msg)
+
+    # Four seeds across a box are enough, however small the step is. With fewer,
+    # the maps change around sources that are nearly too large to clip
+    seed_box = kernel.shape[0] * max(step_size_pix, 1) // 2
+    seed_step = max(
+        step_size_pix if step_size_pix > 0 else kernel.shape[0] // 2, seed_box // 4
+    )
+    seed = local_seed(image=image, nan_mask=nan_mask, step=seed_step, box=seed_box)
+
+    # From the seed grid to the downsampled one, in units of downsampled pixels
+    node_step = max(step_size_pix, 1)
+    first_node = max(step_size_pix, 0)
+    with PARALLEL_KERNEL_LOCK:
+        background, rms = [
+            bilinear_upsample(
+                grid,
+                (seed_step // 2 - first_node) / node_step,
+                seed_step / node_step,
+                downsampled.shape,
+            )
+            for grid in seed
+        ]
+
     rng = np.random.default_rng(fft_bane_options.seed)
     for round_number in (1, 2):
         background, rms = bane_round(
-            image=image,
-            nan_mask=nan_mask,
+            image=downsampled,
+            nan_mask=downsampled_nan_mask,
             background=background,
             rms=rms,
             kernel=kernel,
-            step_size_pix=step_size_pix,
             clip_sigma=fft_bane_options.clip_sigma,
             rng=rng,
             round_number=round_number,
         )
+
+    if step_size_pix > 0:
+        with PARALLEL_KERNEL_LOCK:
+            background, rms = [
+                bilinear_upsample(
+                    grid, float(step_size_pix), float(step_size_pix), image.shape
+                )
+                for grid in (background, rms)
+            ]
 
     background[nan_mask] = np.nan
     rms[nan_mask | (rms <= 0)] = np.nan
