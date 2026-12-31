@@ -37,6 +37,7 @@ from flint.dp3 import (
 )
 from flint.exceptions import DP3Error
 from flint.options import MS
+from flint.utils import get_packaged_resource_path
 
 
 def assert_corrected_matches_model(ms: MS) -> None:
@@ -223,6 +224,36 @@ def test_dp3_flag(corrupted_ms):
     assert flags[autos].all()
     assert flags[input_flags].all()
     assert flags.any()
+
+
+def test_dp3_flag_on_stokes(corrupted_ms, tmp_path):
+    """The packaged strategy can flag on Stokes parameters, which the measurement set does not hold"""
+    packaged = Path(
+        get_packaged_resource_path(package="flint.data.aoflagger", filename="ASKAP.lua")
+    ).read_text()
+    polarizations = "flag_polarizations = input:get_polarizations()"
+    assert polarizations in packaged
+    strategy = tmp_path / "stokes.lua"
+    strategy.write_text(
+        packaged.replace(polarizations, "flag_polarizations = { 'Q', 'U', 'V' }")
+    )
+
+    rfi_channels = slice(100, 104)
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        shape = tab.getcol("DATA").shape
+        rng = np.random.default_rng(42)
+        data = 0.05 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+        data[:, :, [0, 3]] += 1.0
+        # In XX alone, so that it shows in Stokes Q
+        data[:, rfi_channels, 0] += 1000.0
+        tab.putcol("DATA", data.astype(np.complex64))
+
+    dp3_flag(corrupted_ms, aoflagger_options=DP3AOFlaggerOptions(strategy=strategy))
+
+    with table(str(corrupted_ms.path), ack=False) as tab:
+        flags = tab.getcol("FLAG")
+    assert flags[:, rfi_channels].mean() > 0.9
+    assert not flags.all()
 
 
 def test_dp3_ddecal_and_applycal(corrupted_ms):
