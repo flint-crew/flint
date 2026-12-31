@@ -10,7 +10,7 @@
 
 Automated RFI flagging is carried out with `aoflagger`. We have packaged with `flint` a customised `lua` script that attempts to craft an appropriate flagging strategy. This `lua` script flags based on smoothness along the frequency axis. Flagging occurs per baseline on each of the recorded instrumental polarisation products.
 
-The default `ASKAP.lua` strategy adds to the existing set of flags. Any flags that are set to `True` in the input measurement set are retained after processing. Data values that are either not-a-number (NaN) or zero are also flagged.
+The default `ASKAP.lua` strategy adds to the existing set of flags. It first sets the existing flags aside, so that they do not change what `aoflagger` detects and are not grown by it, and joins them back in at the end. Any flags that are set to `True` in the input measurement set are therefore retained after processing, so data that arrives over-flagged stays that way. Data values that are either not-a-number (NaN) or zero are also flagged.
 
 ## Manual flagging
 
