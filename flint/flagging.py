@@ -38,7 +38,7 @@ class AOFlaggerCommand(NamedTuple):
 # reference field calibration was introduced it is common for uncalibrated data in the MS to be marked as flagged
 # but otherwise not modified. In resetting the flags in aoflagger it is possible for the uncalibrated data to
 # end up unflagged. These fybctuibs can characterise when all timesteps per channel are flagged, and ensure they
-# remain after.
+# remain after. flag_ms_aoflagger no longer calls them, as the ASKAP.lua strategy now keeps every input flag.
 def get_all_chans_flagged_by_baseline(
     ms: MS,
 ) -> dict[tuple[int, int], NDArray[np.bool]]:
@@ -369,12 +369,8 @@ def flag_ms_aoflagger(ms: MS, container: Path) -> MS:
     logger.info(f"Will flag column {ms.column} in {ms.path!s}.")
     aoflagger_cmd = create_aoflagger_cmd(ms=ms)
 
-    baseline_chans_flagged = get_all_chans_flagged_by_baseline(ms=ms)
-
     logger.info("Flagging command constructed. ")
     run_aoflagger_cmd(aoflagger_cmd=aoflagger_cmd, container=container)
-
-    ms = set_all_chans_flagged_by_baseline(ms=ms, baseline_flags=baseline_chans_flagged)
 
     # TODO: This should be moved to the aoflagger lua file once it has
     # been implemented

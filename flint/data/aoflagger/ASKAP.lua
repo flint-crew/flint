@@ -38,6 +38,8 @@ that is packaged in aoflagger. The main differences are:
 
    local inpPolarizations = input:get_polarizations()
 
+   -- Set aside so that detection starts clean, and joined back in at the end
+   local original_flags = input:copy()
    if(not exclude_original_flags) then
      input:clear_mask()
    end
@@ -141,4 +143,6 @@ that is packaged in aoflagger. The main differences are:
    end
    input:flag_nans(data)
    input:flag_zeros(data)
+   -- Joined last so that nothing above grows from the input flags
+   input:join_mask(original_flags)
  end
