@@ -50,11 +50,13 @@ that is packaged in aoflagger. The main differences are:
    for ipol,polarization in ipairs(flag_polarizations) do
 
      local pol_data = input:convert_to_polarization(polarization)
+     -- Declared here as it is also used after the loop below
+     local data
 
      for _,representation in ipairs(flag_representations) do
 
        -- 'data' is now in the desired representation e.g. amplitude
-       local data = pol_data:convert_to_complex(representation)
+       data = pol_data:convert_to_complex(representation)
        local original_data = data:copy()
 
        for i=1,iteration_count-1 do
@@ -141,8 +143,8 @@ that is packaged in aoflagger. The main differences are:
      -- visualized with aoqplot.
      aoflagger.collect_statistics(input, copy_of_input)
    end
-   input:flag_nans(data)
-   input:flag_zeros(data)
+   input:flag_nans()
+   input:flag_zeros()
    -- Joined last so that nothing above grows from the input flags
    input:join_mask(original_flags)
  end
