@@ -624,6 +624,29 @@ def test_resolved_sources_of_either_sign_do_not_raise_the_rms(signed: bool) -> N
     assert np.percentile(rms, 99) < 2.5e-3
 
 
+def test_a_small_step_does_not_oversample_the_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The seed boxes are spaced by their own size when the step is much smaller"""
+    import flint.bane
+
+    measure = flint.bane.box_stats
+    used = []
+
+    def _box_stats(image, nan_mask, step, box):
+        used.append((step, box))
+        return measure(image, nan_mask, step, box)
+
+    monkeypatch.setattr(flint.bane, "box_stats", _box_stats)
+
+    _, rms = robust_bane(
+        image=_sky(), header=_header(), fft_bane_options=AEGEAN_BANE_OPTIONS
+    )
+
+    assert used == [(24, 98)]
+    assert np.median(rms) == pytest.approx(1e-3, rel=0.05)
+
+
 def test_a_sparse_plane_is_seeded_from_the_whole_plane() -> None:
     """With too few valid pixels for any one box, the seed uses the whole plane"""
     image = np.random.default_rng(0).normal(0, 1e-3, (NY, NX)).astype(np.float32)
