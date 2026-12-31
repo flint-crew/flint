@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from casacore.tables import table
 
-from flint.containers import get_known_container_path
+from flint.containers import KNOWN_CONTAINER_LOOKUP, get_known_container_path
 from flint.flagging import (
     flag_ms_aoflagger,
     flag_ms_zero_uvws,
@@ -18,6 +18,7 @@ from flint.flagging import (
     set_all_chans_flagged_by_baseline,
 )
 from flint.ms import MS
+from flint.sclient import pull_container
 
 
 def test_get_all_chans_flagged_by_baseline(ms_example) -> None:
@@ -246,3 +247,48 @@ def test_aoflagger(flint_containers, ms_example) -> None:
         assert np.all(u[~flags[:, 0, 0]] != 0)
 
     assert pre_flag == post_flag
+
+
+@pytest.fixture(scope="session")
+def aoflagger_image(tmp_path_factory) -> Path:
+    """Pull the aoflagger container once for the session"""
+    aoflagger = KNOWN_CONTAINER_LOOKUP["aoflagger"]
+
+    return pull_container(
+        container_directory=Path(tmp_path_factory.mktemp("aoflagger")),
+        uri=f"{aoflagger.uri}:{aoflagger.tag}",
+        file_name=aoflagger.file_name,
+    )
+
+
+@pytest.mark.require_singularity
+def test_aoflagger_keeps_input_flags(ms_example, aoflagger_image) -> None:
+    """Flags set on the way in survive aoflagger, even over part of the time,
+    and the interference it finds is added to them"""
+    rfi_channels = slice(100, 104)
+    with table(str(ms_example), readonly=False, ack=False) as tab:
+        crosses = tab.getcol("ANTENNA1") != tab.getcol("ANTENNA2")
+        shape = tab.getcol("DATA").shape
+
+        rng = np.random.default_rng(42)
+        data = 0.05 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+        data[:, :, [0, 3]] += 1.0
+        data[:, rfi_channels] += 1000.0
+
+        input_flags = np.zeros(shape, dtype=bool)
+        input_flags[tab.getcol("TIME") == tab.getcell("TIME", 0), 20:40] = True
+
+        tab.putcol("DATA", data.astype(np.complex64))
+        tab.putcol("FLAG", input_flags)
+        # The packaged UVWs are all zero, which flint flags outright
+        tab.putcol("UVW", np.ones((len(tab), 3)))
+
+    flag_ms_aoflagger(ms=MS(path=ms_example, column="DATA"), container=aoflagger_image)
+
+    with table(str(ms_example), ack=False) as tab:
+        flags = tab.getcol("FLAG")
+
+    assert flags[input_flags].all()
+    # aoflagger only looks at the cross-correlations
+    assert flags[crosses][:, rfi_channels].mean() > 0.9
+    assert not flags.all()

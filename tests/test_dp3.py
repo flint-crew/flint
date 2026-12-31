@@ -206,6 +206,11 @@ def test_missing_inputs(corrupted_ms, tmp_path):
 
 
 def test_dp3_flag(corrupted_ms):
+    with table(str(corrupted_ms.path), readonly=False, ack=False) as tab:
+        input_flags = np.zeros(tab.getcol("FLAG").shape, dtype=bool)
+        input_flags[tab.getcol("TIME") == tab.getcell("TIME", 0), 20:40] = True
+        tab.putcol("FLAG", input_flags)
+
     dp3_flag(
         corrupted_ms,
         aoflagger_options=DP3AOFlaggerOptions(),
@@ -216,6 +221,7 @@ def test_dp3_flag(corrupted_ms):
         flags = tab.getcol("FLAG")
         autos = tab.getcol("ANTENNA1") == tab.getcol("ANTENNA2")
     assert flags[autos].all()
+    assert flags[input_flags].all()
     assert flags.any()
 
 
