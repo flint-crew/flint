@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from dask.distributed import Client
 from prefect import unmapped
 from prefect.futures import PrefectFuture, PrefectFutureList
 
 from flint.configuration import Strategy, get_options_from_strategy
+from flint.cublet.screens import ScreenOptions, solve_and_subtract_screens
 from flint.exceptions import NoFieldSourceError
 from flint.logging import logger
 from flint.ms import MS
@@ -18,6 +21,31 @@ from flint.predict.crystalball import CrystalBallOptions
 from flint.prefect.caching import task
 from flint.prefect.common.imaging import task_gaincal_applycal_ms
 from flint.sky_model import SkyModel, SkyModelOptions, create_sky_model
+
+
+@contextmanager
+def seceded_dask_client() -> Iterator[Client]:
+    """The dask client of the flow, for a task that gives work to its own cluster.
+
+    Without leaving the thread pool the task holds a worker that the work may need,
+    and with one worker left the work never starts."""
+    from distributed import rejoin, secede
+    from prefect_dask import get_dask_client
+
+    try:
+        secede()
+        seceded = True
+    except (ValueError, AttributeError):
+        logger.warning("Not on a dask worker thread, so not seceding from it")
+        seceded = False
+
+    try:
+        with get_dask_client(set_as_default=False) as client:
+            logger.info("Obtained the Client supporting the DaskTaskRunner.")
+            yield client
+    finally:
+        if seceded:
+            rejoin()
 
 
 @task
@@ -41,38 +69,40 @@ def task_crystalball_to_ms(
     Returns:
         MS: An updated MS with the model column set
     """
-    from distributed import rejoin, secede
-    from prefect_dask import get_dask_client
-
     from flint.predict.crystalball import crystalball_predict
     from flint.prefect.helpers import enable_loguru_support
 
     # crystalball uses loguru. We want to try to attach a handler
     enable_loguru_support()
 
-    # This task waits on work it gives to its own cluster. Without leaving the
-    # thread pool it holds a worker that work may need, and with one worker
-    # left the prediction never starts.
-    try:
-        secede()
-        seceded = True
-    except (ValueError, AttributeError):
-        logger.warning("Not on a dask worker thread, so not seceding from it")
-        seceded = False
+    with seceded_dask_client() as client:
+        return crystalball_predict(
+            ms=ms,
+            crystalball_options=crystalball_options,
+            wsclean_source_list_path=wsclean_source_list_path,
+            dask_client=client,
+            output_column="MODEL_DATA",
+        )
 
-    try:
-        with get_dask_client(set_as_default=False) as client:
-            logger.info("Obtained the Client supporting the DaskTaskRunner.")
-            return crystalball_predict(
-                ms=ms,
-                crystalball_options=crystalball_options,
-                wsclean_source_list_path=wsclean_source_list_path,
-                dask_client=client,
-                output_column="MODEL_DATA",
-            )
-    finally:
-        if seceded:
-            rejoin()
+
+@task
+def task_solve_and_subtract_screens(
+    ms: MS,
+    source_list: Path,
+    output_column: str,
+    output_screens: Path,
+    screen_options: ScreenOptions,
+) -> tuple[MS, Path]:
+    """Solve for the antenna screens on the cluster of the flow, and subtract the model"""
+    with seceded_dask_client() as client:
+        return solve_and_subtract_screens(
+            ms=ms,
+            source_list=source_list,
+            output_column=output_column,
+            output_screens=output_screens,
+            screen_options=screen_options,
+            dask_client=client,
+        )
 
 
 @task

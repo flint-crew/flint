@@ -41,6 +41,7 @@ from flint.cublet.islands import (
     union_masks,
 )
 from flint.cublet.reordered import link_reordered_files
+from flint.cublet.screens import AntennaScreens, ScreenOptions, write_island_gains
 from flint.cublet.sourcelist import concatenate_source_lists
 from flint.imager.wsclean import WSCleanResult, restore_source_list
 from flint.logging import logger
@@ -57,7 +58,10 @@ from flint.prefect.common.imaging import (
     task_wsclean_imager,
 )
 from flint.prefect.common.ms import task_subtract_model_from_ms
-from flint.prefect.common.predict import task_crystalball_to_ms
+from flint.prefect.common.predict import (
+    task_crystalball_to_ms,
+    task_solve_and_subtract_screens,
+)
 from flint.prefect.helpers import watch_dask_cluster
 from flint.utils import parse_environment_variables
 
@@ -176,8 +180,10 @@ def task_image_island(
     save_reordered: bool = False,
     seed_dir: Path | None = None,
     keep_images: bool = False,
+    screens: Path | None = None,
 ) -> IslandImage:
-    """Image one island. With a ``seed_dir`` its reordered visibilities are used."""
+    """Image one island. With a ``seed_dir`` its reordered visibilities are used, and
+    with ``screens`` the gains towards its centre are corrected as it is imaged."""
     # The reordered files stay in ``temp_dir``, as the islands of a round share
     # them. A temp_dir in the strategy is where the island writes its images.
     hold_dir = update_wsclean_options.get(
@@ -213,6 +219,15 @@ def task_image_island(
         save_reordered=save_reordered or seed_dir is not None,
         reuse_reordered=seed_dir is not None,
     )
+    if screens is not None:
+        island_options.update(
+            write_island_gains(
+                screens=AntennaScreens.load(screens),
+                region=region,
+                output_dir=temp_dir / f"gains{region.idx:05d}",
+            ),
+            scalar_visibilities=True,
+        )
     try:
         wsclean_result = task_wsclean_imager.fn(
             in_ms=ms,
@@ -347,8 +362,10 @@ def task_combine_restored_channels(restored_images: list[Path]) -> Path:
 def flow_beam_cublet_image(
     beam_cublet_options: BeamCubletOptions,
     crystalball_options: CrystalBallOptions | None = None,
+    screen_options: ScreenOptions | None = None,
 ) -> None:
     crystalball_options = crystalball_options or CrystalBallOptions()
+    screen_options = screen_options or ScreenOptions()
     mss = [
         MS(path=ms_path, column=beam_cublet_options.column)
         for ms_path in beam_cublet_options.ms_paths
@@ -368,6 +385,7 @@ def flow_beam_cublet_image(
             output_dir=output_dir,
             beam_cublet_options=beam_cublet_options,
             crystalball_options=crystalball_options,
+            screen_options=screen_options,
         )
 
     submit_lock = Lock()
@@ -384,6 +402,7 @@ def flow_beam_cublet_image(
                 submit_lock=submit_lock,
                 beam_cublet_options=beam_cublet_options,
                 crystalball_options=crystalball_options,
+                screen_options=screen_options,
             )
             for ms, ms_channel_ranges in zip(mss, channel_ranges, strict=True)
         ]
@@ -396,6 +415,7 @@ def save_cublet_settings(
     output_dir: Path,
     beam_cublet_options: BeamCubletOptions,
     crystalball_options: CrystalBallOptions,
+    screen_options: ScreenOptions,
 ) -> list[Path]:
     """Write timestamped copies of the strategy file and the options of a run to ``output_dir``"""
     return [
@@ -413,6 +433,12 @@ def save_cublet_settings(
                 input_path=output_dir / "cublet_crystalball_options.yaml"
             ),
             field_options=crystalball_options,
+        ),
+        dump_field_options_to_yaml(
+            output_path=add_timestamp_to_path(
+                input_path=output_dir / "cublet_screen_options.yaml"
+            ),
+            field_options=screen_options,
         ),
     ]
 
@@ -436,6 +462,7 @@ def image_beam_cublets(
     submit_lock: Lock,
     beam_cublet_options: BeamCubletOptions,
     crystalball_options: CrystalBallOptions,
+    screen_options: ScreenOptions,
 ) -> None:
     """Image a beam island by island, in cycles of rounds"""
     logger.info(f"Cublet imaging of {ms=}")
@@ -451,6 +478,7 @@ def image_beam_cublets(
     )
     round_ms: Any = ms
     source_list: Path | None = None
+    screens: Path | None = None
     fits_mask: Any = None
     mfs_wsclean_options: dict[str, Any] = {}
     subtractions = 0
@@ -557,6 +585,7 @@ def image_beam_cublets(
                             save_reordered=is_seed,
                             seed_dir=round_dir if seed else None,
                             keep_images=beam_cublet_options.keep_island_images,
+                            screens=screens,
                             wait_for=[seed] if seed else None,
                         )
                     )
@@ -571,7 +600,8 @@ def image_beam_cublets(
                 break
             found_components = True
 
-            # Kept for the record. Only the components of this round are predicted
+            # Without screens this is for the record, and only the components of this
+            # round are predicted
             source_list = task_concatenate_source_lists.submit(
                 island_images=island_results,  # type: ignore[arg-type]
                 output=work_dir / f"{ms.path.stem}.to-{round_tag}-sources.txt",
@@ -584,6 +614,20 @@ def image_beam_cublets(
                 for island_image in (future.result() for future in island_results)
             }
             regions = [imaged.get(region.idx, region) for region in regions]
+
+            # The gains absorb flux the model lacks, so wait for the first cycle to end.
+            # New gains change what every component takes away, so the whole model is
+            # subtracted again from the data
+            if screen_options.antenna_screens and (cycle > 1 or round_number == rounds):
+                round_ms, screens = task_solve_and_subtract_screens.submit(
+                    ms=ms,
+                    source_list=source_list,
+                    output_column=residual_columns[subtractions % 2],
+                    output_screens=work_dir / f"{ms.path.stem}.{round_tag}-screens.npz",
+                    screen_options=screen_options,
+                ).result()
+                subtractions += 1
+                continue
 
             predicted_ms = task_crystalball_to_ms.submit(
                 ms=round_ms,
@@ -664,6 +708,7 @@ def image_beam_cublets(
 def setup_beam_cublet_workflow(
     beam_cublet_options: BeamCubletOptions,
     crystalball_options: CrystalBallOptions | None = None,
+    screen_options: ScreenOptions | None = None,
 ) -> None:
     dask_runner = get_dask_runner(cluster=beam_cublet_options.cluster_config)
 
@@ -674,6 +719,7 @@ def setup_beam_cublet_workflow(
     )(
         beam_cublet_options=beam_cublet_options,
         crystalball_options=crystalball_options,
+        screen_options=screen_options,
     )
 
 
@@ -682,6 +728,7 @@ def get_parser() -> ArgumentParser:
 
     parser = add_options_to_parser(parser=parser, options_class=BeamCubletOptions)
     parser = add_options_to_parser(parser=parser, options_class=CrystalBallOptions)
+    parser = add_options_to_parser(parser=parser, options_class=ScreenOptions)
 
     return parser
 
@@ -699,9 +746,14 @@ def cli() -> None:
         parser_namespace=args, options_class=CrystalBallOptions
     )
 
+    screen_options = create_options_from_parser(
+        parser_namespace=args, options_class=ScreenOptions
+    )
+
     setup_beam_cublet_workflow(
         beam_cublet_options=beam_cublet_options,
         crystalball_options=crystalball_options,
+        screen_options=screen_options,
     )
 
 

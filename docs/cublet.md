@@ -152,6 +152,33 @@ Notes on the island options:
 - The `size` and `scale` of the MFS image have to be the same in every cycle,
   as the masks of the cycles are joined pixel by pixel.
 
+## Antenna screens
+
+`--antenna-screens` corrects errors that differ across the beam. It is a first
+sketch and has not been run on real data. By default it is off.
+
+The phase of each antenna is a polynomial over the beam, of `--screen-order`, held
+for `--screen-interval` seconds. Once the first cycle ends, each round:
+
+1. predicts every component found so far, in cells of sky `--screen-cell`
+   arcminutes wide
+2. solves for the screens of all antennas, towards all cells at once
+3. subtracts the model, with the screens applied, from the data as first given
+
+The islands of the next cycle are then imaged with the phase at their own centre
+corrected, so `--cycles` has to be 2 or more for the screens to change what is
+cleaned. This needs wsclean 3.5 or newer.
+
+What to know before using it:
+
+- Only phases are solved for, and they are the same for the whole band.
+- Each interval is its own dask task, and holds a model column in memory for each
+  cell. Larger cells or shorter intervals need less.
+- The images of the whole beam, and the restored cube, are not corrected.
+- The gains can absorb flux that the model lacks. Keep the order low.
+
+The screens are saved as `*.c<cycle>r<round>-screens.npz` in the `--work-dir`.
+
 ## A restored cube
 
 Only the MFS image is restored by default. Give `--cube-channels N` to also

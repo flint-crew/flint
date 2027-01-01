@@ -183,6 +183,12 @@ class WSCleanOptions(BaseOptions):
     """Factor the weight gridding box is enlarged by. Below one it is shrunk, as needed to weight a small image like a larger one"""
     make_psf: bool = False
     """Make the PSF even when nothing is cleaned. Without it an image made with a ``niter`` of 0 records no beam"""
+    facet_regions: Path | None = None
+    """DS9 region file of the facets"""
+    apply_facet_solutions: tuple[str, str] | None = None
+    """The h5parm with a direction for each facet, and the solution tables to apply from it"""
+    scalar_visibilities: bool = False
+    """Read a single polarisation when solutions are applied, rather than all four. Needs wsclean 3.5"""
     no_mf_weighting: bool = False
     """Opposite of -ms-weighting; can be used to turn off MF weighting in -join-channels mode"""
     verbose: bool = False

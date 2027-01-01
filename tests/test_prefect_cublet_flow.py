@@ -15,6 +15,7 @@ from eye_patch.naming import FITSMaskNames
 
 import flint.prefect.flows.beam_cublet_image_pipeline as cublet_flow
 from flint.cublet.islands import CubletRegion
+from flint.cublet.screens import ScreenOptions
 from flint.ms import MS
 from flint.predict.crystalball import CrystalBallOptions
 from flint.prefect.flows.beam_cublet_image_pipeline import (
@@ -165,6 +166,12 @@ def fake_tasks(monkeypatch) -> dict[str, FakeTask]:
             lambda ms, output_column, **kwargs: ms.with_options(column=output_column)
         ),
     }
+    tasks["task_solve_and_subtract_screens"] = FakeTask(
+        lambda ms, output_column, output_screens, **kwargs: (
+            ms.with_options(column=output_column),
+            output_screens,
+        )
+    )
     for name, fake_task in tasks.items():
         monkeypatch.setattr(cublet_flow, name, fake_task)
     return tasks
@@ -810,3 +817,43 @@ def test_task_restore_source_list(monkeypatch, tmp_path) -> None:
             "container": tmp_path / "wsclean.sif",
         }
     ]
+
+
+def test_flow_antenna_screens(fake_tasks, tmp_path) -> None:
+    """Screens are solved for once the first cycle ends, always with the data as given
+    and every component, and the islands after that are imaged with them"""
+    flow_beam_cublet_image.fn(
+        beam_cublet_options=_options(tmp_path, cycles=3, rounds=2),
+        screen_options=ScreenOptions(antenna_screens=True),
+    )
+
+    assert len(fake_tasks["task_crystalball_to_ms"].calls) == 1
+    solves = fake_tasks["task_solve_and_subtract_screens"].calls
+    assert [call["ms"].column for call in solves] == ["CORRECTED_DATA"] * 3
+    assert [call["output_column"] for call in solves] == [
+        "CUBLET_RESIDUAL_ALT",
+        "CUBLET_RESIDUAL",
+        "CUBLET_RESIDUAL_ALT",
+    ]
+    counts = [_component_count(call["source_list"]) for call in solves]
+    assert counts == sorted(counts) and counts[0] < counts[-1]
+
+    used = {
+        call["name_suffix"][:4]: call["screens"] and call["screens"].name
+        for call in fake_tasks["task_image_island"].calls
+    }
+    stem = "SB1234.RACS_0000+00.beam00"
+    assert used == {
+        "c1r1": None,
+        "c1r2": None,
+        "c2r1": f"{stem}.c1r2-screens.npz",
+        "c3r1": f"{stem}.c2r1-screens.npz",
+    }
+
+
+def test_flow_no_screens_by_default(fake_tasks, tmp_path) -> None:
+    flow_beam_cublet_image.fn(beam_cublet_options=_options(tmp_path, cycles=2))
+    assert not fake_tasks["task_solve_and_subtract_screens"].calls
+    assert all(
+        call["screens"] is None for call in fake_tasks["task_image_island"].calls
+    )
