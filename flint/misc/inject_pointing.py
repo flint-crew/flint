@@ -36,6 +36,8 @@ from flint.cublet.screens import (
     ScreenOptions,
     SkyComponents,
     add_column,
+    earth_rotation_change,
+    get_channel_widths,
     load_sky_components,
     predict_model,
     screen_basis,
@@ -121,16 +123,18 @@ def inject_pointing(
     motion: NDArray,
     antennas: list[int],
     output_column: str,
+    smearing: bool = True,
     max_workers: int = 8,
 ) -> MS:
     """Add what moving the beam of some antennas changes, to a new column.
 
     ``log_beams`` has the beam of each group of channels, and ``motion`` is the l, m and
-    roll of the beam.
+    roll of the beam. The change is smeared as the solver takes the data to be.
     """
     from casacore.tables import table
 
     frequency = get_freqs_from_ms(ms=ms)
+    channel_width = get_channel_widths(ms=ms)
     sky = load_sky_components(source_list, screens.phase_centre, frequency)
     basis = screen_basis(sky.lm, order=screens.order, radius=screens.radius)
 
@@ -141,9 +145,12 @@ def inject_pointing(
 
     def add_change(columns: tuple[NDArray, ...], log_gains: NDArray) -> NDArray:
         """One stretch of data that has the same gains"""
-        data, uvw, ant1, ant2 = columns
+        data, uvw, ant1, ant2, interval = columns
         moved = np.isin(ant1, antennas) | np.isin(ant2, antennas)
         moved &= np.isfinite(uvw).all(axis=1)
+        uvw_change = earth_rotation_change(
+            uvw[moved], interval[moved], declination=screens.phase_centre[1]
+        )
         for (channels, _), change in zip(log_beams, changes, strict=True):
             away = log_gains.copy()
             away[antennas] += change
@@ -156,6 +163,8 @@ def inject_pointing(
                     log_gains=gains,
                     ant1=ant1[moved],
                     ant2=ant2[moved],
+                    channel_width=channel_width[channels] if smearing else None,
+                    uvw_change=uvw_change if smearing else None,
                 )
                 for gains in (away, log_gains)
             )
@@ -191,7 +200,7 @@ def inject_pointing(
                     log_gains += 1j * np.nan_to_num(screens.phase[gain_idx[1][start]])
                 columns = tuple(
                     tab.getcol(key, startrow=int(start), nrow=int(count))
-                    for key in (ms.column, "UVW", "ANTENNA1", "ANTENNA2")
+                    for key in (ms.column, "UVW", "ANTENNA1", "ANTENNA2", "INTERVAL")
                 )
                 work.append(pool.submit(add_change, columns, log_gains @ basis.T))
             for (start, count), result in zip(batch, work, strict=True):
@@ -267,6 +276,7 @@ def recover_pointing(
         motion=motion,
         antennas=antennas,
         output_column=inject_options.injected_column,
+        smearing=not screen_options.screen_no_smearing,
         max_workers=inject_options.max_workers,
     )
     with dask.config.set(num_workers=inject_options.max_workers):

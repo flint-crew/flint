@@ -160,7 +160,8 @@ sketch and has not been run on real data. By default it is off.
 `--screen-model` sets what is solved for: `phase`, `amplitude` or `phase+amplitude`.
 Each is a polynomial over the beam for each antenna, of `--screen-order`. Phases are
 held for `--screen-interval` seconds. Amplitudes are held for the longer
-`--screen-amplitude-interval`, and solved for after the phases within it. Once the
+`--screen-amplitude-interval`, and solved for after the phases within it. Both are
+rounded to whole integrations. Once the
 first cycle ends, and then in each round:
 
 1. solves for the screens of all antennas at once, with every component found so far
@@ -176,6 +177,12 @@ cleaned. This needs wsclean 3.5 or newer.
 What to know before using it:
 
 - A screen is the same for the whole band.
+- The model is smeared as the data are, by the width of a channel and by the turn of
+  the Earth in an integration. Both dim sources far from the phase centre on long
+  baselines, by up to a fifth at a degree on 6 km. Without it, the antennas on the
+  longest baselines seemed to point up to an arcminute away in a simulation where none
+  did. `--screen-no-smearing` leaves it out, to see what it does. The model that
+  crystalball subtracts when screens are off is not smeared.
 - The solver starts from no error at all, and gets lost when the phases are about a
   radian or more. Starting from a complex gain for each antenna would help, and is
   yet to be done.

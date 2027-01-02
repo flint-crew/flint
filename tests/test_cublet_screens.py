@@ -22,6 +22,9 @@ from flint.cublet.pointing import LogBeam, SolvedBeam, find_pointing
 from flint.cublet.screens import (
     AntennaScreens,
     ScreenOptions,
+    SkyComponents,
+    earth_rotation_change,
+    get_channel_widths,
     load_sky_components,
     predict_terms,
     screen_basis,
@@ -49,6 +52,20 @@ class Simulated(NamedTuple):
     lm: np.ndarray
 
 
+def uvw_of(baselines: np.ndarray, hour_angle: np.ndarray, dec: float) -> np.ndarray:
+    """Baselines of shape (3, row) fixed to the Earth, as seen from a declination"""
+    sin_ha, cos_ha = np.sin(hour_angle), np.cos(hour_angle)
+    radial = cos_ha * baselines[0] - sin_ha * baselines[1]
+    return np.stack(
+        [
+            sin_ha * baselines[0] + cos_ha * baselines[1],
+            np.cos(dec) * baselines[2] - np.sin(dec) * radial,
+            np.sin(dec) * baselines[2] + np.cos(dec) * radial,
+        ],
+        axis=1,
+    )
+
+
 def _simulated_uvw(tab: table, positions: np.ndarray, dec: float) -> np.ndarray:
     """The packaged measurement set has no baselines recorded"""
     times = tab.getcol("TIME")
@@ -60,16 +77,17 @@ def _simulated_uvw(tab: table, positions: np.ndarray, dec: float) -> np.ndarray:
         - 0.3
         - np.arctan2(positions[0, 1], positions[0, 0])
     )
-    sin_ha, cos_ha = np.sin(hour_angle), np.cos(hour_angle)
-    radial = cos_ha * baselines[0] - sin_ha * baselines[1]
-    return np.stack(
-        [
-            sin_ha * baselines[0] + cos_ha * baselines[1],
-            np.cos(dec) * baselines[2] - np.sin(dec) * radial,
-            np.sin(dec) * baselines[2] + np.cos(dec) * radial,
-        ],
-        axis=1,
-    )
+    return uvw_of(baselines, hour_angle=hour_angle, dec=dec)
+
+
+def smearing_of(ms_path: Path, uvw: np.ndarray, interval: np.ndarray) -> dict:
+    """What the solver takes the data to be smeared by"""
+    with table(f"{ms_path}/FIELD", ack=False) as tab:
+        dec = np.squeeze(tab.getcol("PHASE_DIR"))[1]
+    return {
+        "channel_width": get_channel_widths(MS(path=Path(ms_path))),
+        "uvw_change": earth_rotation_change(uvw, interval, declination=dec),
+    }
 
 
 def write_sources(path: Path, lm: np.ndarray, phase_centre: np.ndarray) -> Path:
@@ -111,6 +129,7 @@ def simulated(ms_example, tmp_path) -> Simulated:
         times, row_times = np.unique(tab.getcol("TIME"), return_inverse=True)
         coefficients = 1j * rng.normal(0, 0.5, (len(times), NUM_ANTENNAS, 3))
         uvw = _simulated_uvw(tab=tab, positions=positions, dec=phase_centre[1])
+        interval = tab.getcol("INTERVAL")
         data = np.zeros_like(tab.getcol("DATA"))
         for idx in range(len(times)):
             rows = row_times == idx
@@ -122,6 +141,7 @@ def simulated(ms_example, tmp_path) -> Simulated:
                 coefficients=coefficients[idx],
                 ant1=tab.getcol("ANTENNA1")[rows],
                 ant2=tab.getcol("ANTENNA2")[rows],
+                **smearing_of(ms_example, uvw[rows], interval[rows]),
             )[..., :1] * np.array([1, 0, 0, 1])
         tab.putcol("UVW", uvw)
         tab.putcol("DATA", data)
@@ -159,11 +179,13 @@ def predict_model(
     sky = load_sky_components(simulated.source_list, screens.phase_centre, frequency)
     with table(str(simulated.ms.path), ack=False) as tab:
         row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
-        columns = [tab.getcol(key) for key in ("UVW", "ANTENNA1", "ANTENNA2")]
+        columns = [
+            tab.getcol(key) for key in ("UVW", "ANTENNA1", "ANTENNA2", "INTERVAL")
+        ]
     model = np.zeros((len(row_times), len(frequency)), dtype=complex)
     for idx, coefficient in enumerate(coefficients):
         rows = row_times == idx
-        uvw, ant1, ant2 = (column[rows] for column in columns)
+        uvw, ant1, ant2, interval = (column[rows] for column in columns)
         model[rows] = predict_terms(
             uvw=uvw,
             frequency=frequency,
@@ -172,6 +194,7 @@ def predict_model(
             coefficients=coefficient,
             ant1=ant1,
             ant2=ant2,
+            **smearing_of(simulated.ms.path, uvw, interval),
         )[..., 0]
     return model
 
@@ -262,17 +285,20 @@ def put_seen_through(simulated: Simulated, gains: np.ndarray) -> None:
     with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
         row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
         ant1, ant2 = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
+        uvw = tab.getcol("UVW")
+        smearing = smearing_of(simulated.ms.path, uvw, tab.getcol("INTERVAL"))
         stokes_i = 0
         for idx in range(len(sky.lm)):
             one = slice(idx, idx + 1)
             alone = predict_terms(
-                uvw=tab.getcol("UVW"),
+                uvw=uvw,
                 frequency=frequency,
                 sky=type(sky)(*(field[one] for field in sky)),
                 basis=np.ones((1, 1)),
                 coefficients=np.zeros((NUM_ANTENNAS, 1)),
                 ant1=ant1,
                 ant2=ant2,
+                **smearing,
             )[..., 0]
             stokes_i = stokes_i + alone * (
                 gains[row_times, ant1, idx] * np.conj(gains[row_times, ant2, idx])
@@ -566,6 +592,66 @@ def test_predict_terms(tmp_path) -> None:
     assert np.abs(found).max() > 1
 
 
+def test_smearing_matches_average() -> None:
+    """The smeared model is the mean of the model over the channel and the integration,
+    with the baselines turned by the Earth and not by the rates the smearing uses"""
+    rng = np.random.default_rng(5)
+    dec, hour_angle, integration = -0.8, 0.4, 10.0
+    baselines = rng.normal(0, 2500, (3, 30))
+    frequency, channel_width = np.array([8.5e8, 1.0e9]), np.array([1e6, 2e6])
+    lm = rng.uniform(-0.017, 0.017, (5, 2))
+    sky = SkyComponents(lm=lm, spectrum=np.ones((5, 2)), shape=np.zeros((5, 3)))
+    ant1, ant2 = np.zeros((2, 30), dtype=int)
+    shared = {
+        "sky": sky,
+        "basis": np.ones((5, 1)),
+        "coefficients": np.zeros((1, 1)),
+        "ant1": ant1,
+        "ant2": ant2,
+    }
+
+    steps = (np.arange(31) + 0.5) / 31 - 0.5
+    expected = np.mean(
+        [
+            predict_terms(
+                uvw=uvw_of(
+                    baselines, np.full(30, hour_angle + 7.2921e-5 * dt), dec=dec
+                ),
+                frequency=frequency + offset,
+                **shared,
+            )
+            for dt in steps * integration
+            for offset in steps[:, None] * channel_width
+        ],
+        axis=0,
+    )
+    uvw = uvw_of(baselines, np.full(30, hour_angle), dec=dec)
+    sharp = predict_terms(uvw=uvw, frequency=frequency, **shared)
+    smeared = predict_terms(
+        uvw=uvw,
+        frequency=frequency,
+        channel_width=channel_width,
+        uvw_change=earth_rotation_change(uvw, np.full(30, integration), dec),
+        **shared,
+    )
+    assert np.abs(sharp - expected).max() > 0.2
+    assert np.abs(smeared - expected).max() < 0.005
+
+
+def test_no_smearing(simulated, tmp_path) -> None:
+    """Without smearing the model is sharp, so does not take all of the data away"""
+    ms, _ = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=ScreenOptions(screen_interval=5.0, screen_no_smearing=True),
+    )
+    with table(str(ms.path), ack=False) as tab:
+        crosses = tab.getcol("ANTENNA1") != tab.getcol("ANTENNA2")
+        assert np.abs(tab.getcol("RESIDUAL")[crosses]).max() > 0.01
+
+
 def test_screen_basis() -> None:
     lm = np.array([[0.0, 0.0], [0.02, 0.01]])
     assert np.allclose(
@@ -582,6 +668,18 @@ def test_split_times() -> None:
     assert split_times(times, interval=1e6)[0] == (24,)
     with pytest.raises(ValueError, match="not in order of time"):
         split_times(times[::-1], interval=20.0)
+
+
+@pytest.mark.parametrize("interval", (60.0, 600.0))
+def test_split_times_of_askap(interval) -> None:
+    """Integrations do not fit a whole number of times in a minute, and every one still
+    is nearest to the centre of its own interval"""
+    times = np.repeat(4.9e9 + np.arange(1000) * 9.9532795, 3)
+    counts, centres = split_times(times, interval=interval)
+    assert set(counts[:-1]) == {3 * round(interval / 9.9532795)}
+    nearest = np.abs(times[:, None] - centres).argmin(axis=1)
+    assert np.array_equal(nearest, np.repeat(np.arange(len(counts)), counts))
+    assert np.isclose(centres[0], times[: counts[0]].mean())
 
 
 def test_split_times_with_gaps() -> None:

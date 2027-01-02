@@ -6,6 +6,10 @@ with those phases held. Only phases are ever applied. Amplitudes are saved to be
 looked at. A model component is given the phase of its own position, so there are no
 facets. Intervals of one kind share nothing, so each is a task of its own.
 
+The model is smeared as the data are, by the width of a channel and by the turn of the
+Earth within an integration, as both dim a source far from the phase centre on long
+baselines. Left out, that looks like an amplitude that falls away across the beam.
+
 Visibilities follow ``V_pq = g_p M_pq conj(g_q)`` with ``g = exp(log amplitude +
 i phase)``, which is how DP3 and wsclean read the phases of an h5parm.
 """
@@ -24,7 +28,7 @@ from numpy.typing import NDArray
 
 from flint.cublet.islands import CubletRegion
 from flint.logging import logger
-from flint.ms import MS
+from flint.ms import MS, get_freqs_from_ms
 from flint.options import BaseOptions
 
 
@@ -38,13 +42,15 @@ class ScreenOptions(BaseOptions):
     screen_order: int = 1
     """Order of the polynomial over the beam. 0 is one value everywhere, 1 adds a gradient and 2 a curvature"""
     screen_interval: float = 60.0
-    """Seconds of data each set of phase screens is solved with"""
+    """Seconds of data each set of phase screens is solved with, rounded to whole integrations"""
     screen_amplitude_interval: float = 600.0
-    """Seconds of data each set of amplitude screens is solved with"""
+    """Seconds of data each set of amplitude screens is solved with, rounded to whole intervals of the phases"""
     screen_iterations: int = 15
     """Most iterations of the solver"""
     screen_prior: float = 1.0
     """Expected size of each screen term, in radians or log amplitude, which holds back terms the data do not constrain"""
+    screen_no_smearing: bool = False
+    """Predict the model without the smearing of a channel and of an integration"""
     screen_uvlambda_min: float = 0.0
     """Shorter baselines are not solved with, in wavelengths. The model is still subtracted from them"""
 
@@ -149,8 +155,23 @@ def screen_basis(lm: NDArray, order: int, radius: float) -> NDArray[np.floating]
 
 
 @numba.njit(nogil=True, cache=True)
+def _sinc(x):  # pragma: no cover
+    return 1 - x * x / 6 if abs(x) < 1e-3 else np.sin(x) / x
+
+
+@numba.njit(nogil=True, cache=True)
 def _predict_terms(
-    uvw, frequency, lm, spectrum, shape, basis, log_gains, ant1, ant2
+    uvw,
+    uvw_change,
+    frequency,
+    channel_width,
+    lm,
+    spectrum,
+    shape,
+    basis,
+    log_gains,
+    ant1,
+    ant2,
 ):  # pragma: no cover
     num_rows, num_channels, num_terms = len(uvw), len(frequency), basis.shape[1]
     terms = np.zeros((num_rows, num_channels, num_terms), dtype=np.complex128)
@@ -159,10 +180,12 @@ def _predict_terms(
 
     for row in range(num_rows):
         u, v, w = uvw[row]
+        du, dv, dw = uvw_change[row]
         for source in range(len(lm)):
             l, m = lm[source]  # noqa: E741
             n = np.sqrt(1 - l * l - m * m) - 1
             delay = turns * (u * l + v * m + w * n)
+            drift = turns * (du * l + dv * m + dw * n)
             screen = log_gains[ant1[row], source] + np.conj(
                 log_gains[ant2[row], source]
             )
@@ -178,6 +201,9 @@ def _predict_terms(
                 amplitude = gain * spectrum[source, channel]
                 if extent > 0:
                     amplitude *= np.exp(-extent * nu * nu)
+                # The phase runs evenly over a channel, and over an integration
+                amplitude *= _sinc(delay * channel_width[channel] / 2)
+                amplitude *= _sinc(drift * nu / 2)
                 phase = delay * nu + screen.imag
                 value = amplitude * complex(np.cos(phase), np.sin(phase))
                 for term in range(num_terms):
@@ -193,16 +219,21 @@ def predict_terms(
     coefficients: NDArray,
     ant1: NDArray,
     ant2: NDArray,
+    channel_width: NDArray | None = None,
+    uvw_change: NDArray | None = None,
 ) -> NDArray[np.complexfloating]:
     """Sum the components, each with the gain of its own position, once for each term
     of the screen and weighted by that term. Gives (row, channel, term).
 
     The first term is always 1, so the first sum is the model. The others are how the
-    model changes with the screens.
+    model changes with the screens. The model is smeared over a ``channel_width`` in
+    Hz, and over the ``uvw_change`` of each baseline in its integration, if given.
     """
     return _predict_terms(
         uvw,
+        np.zeros_like(uvw) if uvw_change is None else uvw_change,
         frequency,
+        np.zeros_like(frequency) if channel_width is None else channel_width,
         sky.lm,
         sky.spectrum,
         sky.shape,
@@ -222,14 +253,20 @@ class Visibilities(NamedTuple):
     uvw: NDArray[np.floating]
     ant1: NDArray[np.integer]
     ant2: NDArray[np.integer]
+    uvw_change: NDArray[np.floating]
+    """How far each baseline moves during its integration"""
 
 
-class SkyModel(NamedTuple):
+class ScreenModel(NamedTuple):
     """The components, and the terms of the screen at each"""
 
     sky: SkyComponents
     basis: NDArray[np.floating]
     frequency: NDArray[np.floating]
+    channel_width: NDArray[np.floating]
+    declination: float
+    """Of the phase centre, in radians"""
+    smearing: bool = True
 
     def predict(self, vis: Visibilities, coefficients: NDArray) -> NDArray:
         """``predict_terms`` of the baselines of ``vis``"""
@@ -241,7 +278,23 @@ class SkyModel(NamedTuple):
             coefficients=coefficients,
             ant1=vis.ant1,
             ant2=vis.ant2,
+            channel_width=self.channel_width if self.smearing else None,
+            uvw_change=vis.uvw_change if self.smearing else None,
         )
+
+
+def earth_rotation_change(
+    uvw: NDArray, interval: NDArray, declination: float
+) -> NDArray[np.floating]:
+    """How far each baseline moves, as seen from a phase centre at ``declination``, while
+    the Earth turns for the ``interval`` seconds of its integration. In metres, of shape
+    (row, 3)."""
+    u, v, w = uvw.T
+    sin_dec, cos_dec = np.sin(declination), np.cos(declination)
+    turned = 7.2921e-5 * interval
+    return turned[:, None] * np.stack(
+        [w * cos_dec - v * sin_dec, u * sin_dec, -u * cos_dec], axis=1
+    )
 
 
 def predict_model(
@@ -251,12 +304,16 @@ def predict_model(
     log_gains: NDArray,
     ant1: NDArray,
     ant2: NDArray,
+    channel_width: NDArray | None = None,
+    uvw_change: NDArray | None = None,
 ) -> NDArray[np.complexfloating]:
     """Sum the components, of shape (row, channel), each with any (antenna, component)
-    log gain rather than that of a screen"""
+    log gain rather than that of a screen. Smeared as ``predict_terms`` is."""
     return _predict_terms(
         uvw,
+        np.zeros_like(uvw) if uvw_change is None else uvw_change,
         frequency,
+        np.zeros_like(frequency) if channel_width is None else channel_width,
         sky.lm,
         sky.spectrum,
         sky.shape,
@@ -269,7 +326,7 @@ def predict_model(
 
 def solve_screens(
     blocks: list[Visibilities],
-    model: SkyModel,
+    model: ScreenModel,
     factor: complex,
     num_antennas: int,
     held: list[NDArray] | None = None,
@@ -383,17 +440,11 @@ FEEDS = [0, -1]  # XX and YY
 
 
 def select_visibilities(
-    data: NDArray,
-    flag: NDArray,
-    flag_row: NDArray,
-    weight: NDArray,
-    uvw: NDArray,
-    ant1: NDArray,
-    ant2: NDArray,
-    frequency: NDArray,
-    uvlambda_min: float,
+    columns: tuple[NDArray, ...], model: ScreenModel, uvlambda_min: float
 ) -> Visibilities:
     """Stokes I, and the weight of what is fit to be solved with"""
+    data, flag, flag_row, weight, uvw, ant1, ant2, interval = columns
+    frequency = model.frequency
     weight = weight[:, FEEDS].mean(axis=1)
     usable = ~flag[..., FEEDS].any(axis=-1)
     usable &= np.isfinite(data[..., FEEDS]).all(axis=-1)
@@ -408,12 +459,15 @@ def select_visibilities(
         uvw=uvw,
         ant1=ant1,
         ant2=ant2,
+        uvw_change=earth_rotation_change(
+            uvw, interval=interval, declination=model.declination
+        ),
     )
 
 
 def solve_phases_and_subtract(
     columns: tuple[NDArray, ...],
-    model: SkyModel,
+    model: ScreenModel,
     num_antennas: int,
     options: ScreenOptions,
 ) -> tuple[NDArray, NDArray]:
@@ -421,7 +475,7 @@ def solve_phases_and_subtract(
 
     Where no phases are found, or none are asked for, the model is subtracted as it is.
     """
-    vis = select_visibilities(*columns, model.frequency, options.screen_uvlambda_min)
+    vis = select_visibilities(columns, model, options.screen_uvlambda_min)
     phase = np.zeros((num_antennas, model.basis.shape[1]))
     if "phase" in options.screen_model:
         phase = solve_screens(
@@ -441,16 +495,14 @@ def solve_phases_and_subtract(
 def solve_amplitudes(
     blocks: list[tuple[NDArray, ...]],
     phases: list[NDArray],
-    model: SkyModel,
+    model: ScreenModel,
     num_antennas: int,
     options: ScreenOptions,
 ) -> NDArray:
     """One interval of amplitudes, from the blocks of data and phases within it"""
     selected = []
     for columns, phase in zip(blocks, phases, strict=True):
-        vis = select_visibilities(
-            *columns, model.frequency, options.screen_uvlambda_min
-        )
+        vis = select_visibilities(columns, model, options.screen_uvlambda_min)
         # Phases that are not known would look like a loss of amplitude
         known = np.isfinite(phase).all(axis=1)
         weights = vis.weights * (known[vis.ant1] & known[vis.ant2])[:, None]
@@ -471,21 +523,32 @@ def solve_amplitudes(
 
 
 def split_times(times: NDArray, interval: float) -> tuple[tuple[int, ...], NDArray]:
-    """How many of ``times`` are in each interval of ``interval`` seconds, and the centre
-    of each. They have to be in order."""
+    """How many of ``times`` are in each interval of about ``interval`` seconds, and the
+    centre of each. They have to be in order.
+
+    The interval is rounded to whole integrations, and every time is nearer to the
+    centre of its own interval than to any other, as solutions are looked up by the
+    nearest time.
+    """
     if np.any(np.diff(times) < 0):
         msg = "The rows of the measurement set are not in order of time"
         raise ValueError(msg)
-    # The margin keeps an integration on the edge from rounding into the one before
-    slots, counts = np.unique(
-        np.floor((times - times[0]) / interval + 1e-6), return_counts=True
-    )
-    # From the slot and not from the data in it, as solutions are looked up by the
-    # nearest time. The first time is the middle of an integration, not its start
     gaps = np.diff(np.unique(times))
-    integration = min(gaps.min(), interval) if len(gaps) else interval
-    centres = times[0] + (slots + 0.5) * interval - integration / 2
+    integration = float(np.median(gaps)) if len(gaps) else interval
+    interval = max(round(interval / integration), 1) * integration
+    # The first time is the middle of an integration, not the start of the interval
+    start = times[0] - integration / 2
+    slots, counts = np.unique(np.floor((times - start) / interval), return_counts=True)
+    centres = start + (slots + 0.5) * interval
     return tuple(int(count) for count in counts), centres
+
+
+def get_channel_widths(ms: MS) -> NDArray[np.floating]:
+    """Width of each channel, in Hz"""
+    from casacore.tables import table
+
+    with table(f"{ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
+        return np.abs(np.squeeze(tab.getcol("CHAN_WIDTH"), axis=0))
 
 
 def add_column(ms: MS, column: str) -> None:
@@ -539,8 +602,7 @@ def solve_and_subtract_screens(
                 raise ValueError(msg)
     with table(f"{ms.path}/FIELD", ack=False) as tab:
         phase_centre = np.squeeze(tab.getcol("PHASE_DIR"))
-    with table(f"{ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
-        frequency = np.squeeze(tab.getcol("CHAN_FREQ"))
+    frequency = get_freqs_from_ms(ms=ms)
     with table(f"{ms.path}/ANTENNA", ack=False) as tab:
         antenna_names = np.array(tab.getcol("NAME"))
         antenna_positions = tab.getcol("POSITION")
@@ -556,15 +618,16 @@ def solve_and_subtract_screens(
     logger.info(
         f"Solving {len(chunks)} intervals with {len(sky.lm)} components and {basis.shape[1]} screen terms"
     )
-    # Measured at about 25 ns for each component of a visibility, and about 6 passes
+    # Measured at about 35 ns for each component of a visibility, and about 6 passes
     passes = 6 * (with_phase + with_amplitude) + 1
-    hours = 25e-9 * len(times) * len(frequency) * len(sky.lm) * passes / 3600
+    hours = 35e-9 * len(times) * len(frequency) * len(sky.lm) * passes / 3600
     logger.info(f"Expecting this to take in the order of {hours:.1f} core hours")
     (dataset,) = xds_from_ms(
         str(ms.path),
         columns=[
             ms.column,
             *("FLAG", "FLAG_ROW", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2"),
+            "INTERVAL",
         ],
         chunks={"row": chunks},
     )
@@ -572,13 +635,21 @@ def solve_and_subtract_screens(
     columns = [column.rechunk({1: -1, 2: -1}).to_delayed() for column in columns]
     columns += [
         dataset[name].data.to_delayed()
-        for name in ("FLAG_ROW", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2")
+        for name in ("FLAG_ROW", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2", "INTERVAL")
     ]
     blocks = list(zip(*(column.ravel() for column in columns), strict=True))
 
     shared = {
         "model": dask.delayed(
-            SkyModel(sky=sky, basis=basis, frequency=frequency), traverse=False
+            ScreenModel(
+                sky=sky,
+                basis=basis,
+                frequency=frequency,
+                channel_width=get_channel_widths(ms=ms),
+                declination=float(phase_centre[1]),
+                smearing=not screen_options.screen_no_smearing,
+            ),
+            traverse=False,
         ),
         "num_antennas": len(antenna_names),
         "options": screen_options,
