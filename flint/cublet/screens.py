@@ -1,19 +1,20 @@
 """Direction dependent gains held as a smooth screen for each antenna (experimental).
 
-The phase of an antenna is a low order polynomial over the beam, and is solved for
-in short intervals of time. A model component is given the phase of its own position,
+The phase, or log amplitude, of an antenna is a low order polynomial over the beam,
+and is solved for in intervals of time. Only phases are ever applied. Amplitudes are
+saved to be looked at. A model component is given the phase of its own position,
 so there are no facets. Intervals share nothing, so each is a task of its own: it
 predicts the model, solves for the screens, and writes the data less the model.
 
-Visibilities follow ``V_pq = g_p M_pq conj(g_q)`` with ``g = exp(i phase)``, which is
-how DP3 and wsclean read the phases of an h5parm.
+Visibilities follow ``V_pq = g_p M_pq conj(g_q)`` with ``g = exp(log amplitude +
+i phase)``, which is how DP3 and wsclean read the phases of an h5parm.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numba
 import numpy as np
@@ -32,14 +33,16 @@ class ScreenOptions(BaseOptions):
 
     antenna_screens: bool = False
     """Solve for a phase screen of each antenna, image each island with the phase at its centre, and subtract the model with the screens applied"""
+    screen_model: Literal["phase", "amplitude", "phase+amplitude"] = "phase"
+    """What the screens describe. Amplitudes are solved for and saved, but never applied"""
     screen_order: int = 1
-    """Order of the polynomial over the beam. 0 is a phase alone, 1 adds a gradient and 2 a curvature"""
+    """Order of the polynomial over the beam. 0 is one value everywhere, 1 adds a gradient and 2 a curvature"""
     screen_interval: float = 60.0
     """Seconds of data each set of screens is solved with"""
     screen_iterations: int = 15
     """Most iterations of the solver"""
     screen_prior: float = 1.0
-    """Expected size of each screen term, in radians, which holds back terms the data do not constrain"""
+    """Expected size of each screen term, in radians or log amplitude, which holds back terms the data do not constrain"""
     screen_uvlambda_min: float = 0.0
     """Shorter baselines are not solved with, in wavelengths. The model is still subtracted from them"""
 
@@ -47,8 +50,8 @@ class ScreenOptions(BaseOptions):
 class AntennaScreens(NamedTuple):
     """The screens of every antenna of a beam"""
 
-    coefficients: NDArray[np.floating]
-    """Radians, of shape (time, antenna, term)"""
+    coefficients: NDArray[np.complexfloating]
+    """Log amplitude, and phase in radians as the imaginary part, of shape (time, antenna, term)"""
     times: NDArray[np.floating]
     """Centre of each interval, as in the TIME column"""
     order: int
@@ -64,10 +67,21 @@ class AntennaScreens(NamedTuple):
 
     def phases(self, lm: NDArray[np.floating]) -> NDArray[np.floating]:
         """Phase towards each direction, of shape (time, antenna, direction)"""
-        return (
-            self.coefficients
-            @ screen_basis(lm=lm, order=self.order, radius=self.radius).T
-        )
+        basis = screen_basis(lm=lm, order=self.order, radius=self.radius)
+        return self.coefficients.imag @ basis.T
+
+    def pointing_offsets(self, dish_diameter: float = 12.0) -> NDArray[np.floating]:
+        """The l and m each antenna points away from the mean of the array, in radians,
+        of shape (time, antenna, 2).
+
+        The log of a Gaussian beam is a parabola, so moving it adds a slope. The mean is
+        taken out as errors in the flux of the model look the same to every antenna.
+        """
+        assert self.order > 0, "Only a screen with a slope holds a pointing"
+        fwhm = 1.09 * 299792458.0 / self.frequency / dish_diameter
+        slopes = self.coefficients.real[..., 1:3] / self.radius
+        slopes = slopes - slopes.mean(axis=1, keepdims=True)
+        return slopes * fwhm**2 / (4 * np.log(2))
 
     def save(self, output: Path) -> Path:
         """Write the screens to a ``.npz`` file"""
@@ -113,7 +127,7 @@ def screen_basis(lm: NDArray, order: int, radius: float) -> NDArray[np.floating]
 
 @numba.njit(nogil=True, cache=True)
 def _predict_terms(
-    uvw, frequency, lm, spectrum, shape, basis, phases, ant1, ant2
+    uvw, frequency, lm, spectrum, shape, basis, log_gains, ant1, ant2
 ):  # pragma: no cover
     num_rows, num_channels, num_terms = len(uvw), len(frequency), basis.shape[1]
     terms = np.zeros((num_rows, num_channels, num_terms), dtype=np.complex128)
@@ -126,7 +140,10 @@ def _predict_terms(
             l, m = lm[source]  # noqa: E741
             n = np.sqrt(1 - l * l - m * m) - 1
             delay = turns * (u * l + v * m + w * n)
-            screen = phases[ant1[row], source] - phases[ant2[row], source]
+            screen = log_gains[ant1[row], source] + np.conj(
+                log_gains[ant2[row], source]
+            )
+            gain = np.exp(screen.real)
 
             major, minor, angle = shape[source]
             along = width * major * (u * np.sin(angle) + v * np.cos(angle))
@@ -135,10 +152,10 @@ def _predict_terms(
 
             for channel in range(num_channels):
                 nu = frequency[channel]
-                amplitude = spectrum[source, channel]
+                amplitude = gain * spectrum[source, channel]
                 if extent > 0:
                     amplitude *= np.exp(-extent * nu * nu)
-                phase = delay * nu + screen
+                phase = delay * nu + screen.imag
                 value = amplitude * complex(np.cos(phase), np.sin(phase))
                 for term in range(num_terms):
                     terms[row, channel, term] += basis[source, term] * value
@@ -167,7 +184,7 @@ def predict_terms(
         sky.spectrum,
         sky.shape,
         basis,
-        coefficients @ basis.T,
+        (coefficients @ basis.T).astype(np.complex128),
         ant1,
         ant2,
     )
@@ -181,10 +198,11 @@ def solve_screens(
     ant2: NDArray,
     num_antennas: int,
     num_terms: int,
+    screen_model: str = "phase",
     iterations: int = 15,
     prior: float = 1.0,
     tolerance: float = 1e-4,
-) -> tuple[NDArray[np.floating], NDArray[np.complexfloating]]:
+) -> tuple[NDArray[np.complexfloating], NDArray[np.complexfloating]]:
     """Fit the screens of all antennas together, with the whole model, to one interval
     of Stokes I. Gives the (antenna, term) coefficients, and the model seen through them.
 
@@ -192,8 +210,13 @@ def solve_screens(
     the coefficients. A visibility only depends on the two antennas of its baseline, so
     the normal equations of this Gauss-Newton fit are sums of small blocks.
     """
-    coefficients = np.zeros((num_antennas, num_terms))
-    # Autocorrelations know nothing of the phase
+    # What a log amplitude and a phase each do to the log of a gain
+    factors = np.array(
+        {"phase": [1j], "amplitude": [1.0], "phase+amplitude": [1.0, 1j]}[screen_model]
+    )
+    num_unknowns = len(factors) * num_terms
+    coefficients = np.zeros((num_antennas, num_terms), dtype=np.complex128)
+    # Autocorrelations know nothing of the phase, and hold the noise of the receiver
     weights = np.where((ant1 != ant2)[:, None], weights, 0.0)
     used = weights > 0
 
@@ -203,7 +226,7 @@ def solve_screens(
 
     def cost_of(residual: NDArray, trial: NDArray) -> float:
         chi = float(np.sum(weights * np.abs(residual) ** 2)) / variance
-        return chi + float(np.sum(trial**2)) / prior**2
+        return chi + float(np.sum(np.abs(trial) ** 2)) / prior**2
 
     terms, residual = residual_of(coefficients)
     if not used.any():
@@ -216,29 +239,27 @@ def solve_screens(
             break
 
         scale = weights / variance
-        row_matrix = np.einsum(
-            "rc,rcj,rck->rjk", scale, terms.conj(), terms, optimize=True
-        ).real
-        row_vector = np.einsum(
-            "rc,rcj,rc->rj", scale, (1j * terms).conj(), residual, optimize=True
-        ).real
+        # How each visibility changes with the unknowns of its two antennas
+        slopes = [
+            (terms[..., None, :] * factor[:, None]).reshape(*used.shape, num_unknowns)
+            for factor in (factors, factors.conj())
+        ]
+        matrix = np.zeros((num_antennas, num_antennas, num_unknowns, num_unknowns))
+        vector = np.zeros((num_antennas, num_unknowns))
+        for antenna, slope in zip((ant1, ant2), slopes, strict=True):
+            weighted = scale[..., None] * slope.conj()
+            np.add.at(vector, antenna, np.einsum("rcj,rc->rj", weighted, residual).real)
+            for other, other_slope in zip((ant1, ant2), slopes, strict=True):
+                np.add.at(matrix, (antenna, other), (weighted.mT @ other_slope).real)
 
-        matrix = np.zeros((num_antennas, num_antennas, num_terms, num_terms))
-        np.add.at(matrix, (ant1, ant1), row_matrix)
-        np.add.at(matrix, (ant2, ant2), row_matrix)
-        np.add.at(matrix, (ant1, ant2), -row_matrix)
-        np.add.at(matrix, (ant2, ant1), -row_matrix)
-        vector = np.zeros((num_antennas, num_terms))
-        np.add.at(vector, ant1, row_vector)
-        np.add.at(vector, ant2, -row_vector)
-
-        size = num_antennas * num_terms
+        size = num_antennas * num_unknowns
         normal = matrix.transpose(0, 2, 1, 3).reshape(size, size)
         # Also fixes the phase common to all antennas, which no baseline sees
         normal[np.diag_indices(size)] += 1 / prior**2
-        step = np.linalg.solve(
-            normal, (vector - coefficients / prior**2).ravel()
-        ).reshape(num_antennas, num_terms)
+        split = (-1, len(factors), num_terms)
+        current = (coefficients[:, None] * factors[:, None].conj()).real
+        step = np.linalg.solve(normal, vector.ravel() - current.ravel() / prior**2)
+        step = (step.reshape(split) * factors[:, None]).sum(axis=1)
 
         cost = cost_of(residual, coefficients)
         for _ in range(6):
@@ -288,7 +309,7 @@ def solve_and_subtract_block(
     num_antennas: int,
     options: ScreenOptions,
 ) -> tuple[NDArray, NDArray]:
-    """One interval: the data less the corrupted model, and the coefficients found"""
+    """One interval: the data less the model with its phases, and the coefficients found"""
     feeds = [0, -1]  # XX and YY
     unusable = flag[..., feeds].any(axis=-1) | ~np.isfinite(data[..., feeds]).all(-1)
     stokes_i = np.where(unusable, 0, data[..., feeds].mean(axis=-1))
@@ -315,9 +336,12 @@ def solve_and_subtract_block(
         ant2=ant2,
         num_antennas=num_antennas,
         num_terms=basis.shape[1],
+        screen_model=options.screen_model,
         iterations=options.screen_iterations,
         prior=options.screen_prior,
     )
+    if options.screen_model != "phase":
+        model = predict(1j * coefficients.imag)[..., 0]
     residual = data.copy()
     residual[..., feeds] -= model[..., None]
     return residual.astype(data.dtype), coefficients
@@ -344,7 +368,7 @@ def solve_and_subtract_screens(
     dask_client: Any | None = None,
 ) -> tuple[MS, Path]:
     """Solve for the screens of a beam with its whole model, and write the data less
-    that model, corrupted by the screens, to ``output_column``.
+    that model, with the phases of the screens, to ``output_column``.
 
     Nothing is ever corrected in the data, as no one correction is right for every
     direction. ``ms`` has to track the data from before any model was subtracted.

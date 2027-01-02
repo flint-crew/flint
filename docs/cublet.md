@@ -157,11 +157,12 @@ Notes on the island options:
 `--antenna-screens` corrects errors that differ across the beam. It is a first
 sketch and has not been run on real data. By default it is off.
 
-The phase of each antenna is a polynomial over the beam, of `--screen-order`, held
-for `--screen-interval` seconds. Once the first cycle ends, each round:
+`--screen-model` sets what is solved for: `phase`, `amplitude` or `phase+amplitude`.
+Each is a polynomial over the beam for each antenna, of `--screen-order`, held for
+`--screen-interval` seconds. Once the first cycle ends, each round:
 
 1. solves for the screens of all antennas at once, with every component found so far
-2. subtracts the model, with the screens applied, from the data as first given
+2. subtracts the model, with the phases of the screens applied, from the data as first given
 
 Each component has the phase of its own position, so the model has no facets and no
 steps.
@@ -172,12 +173,37 @@ cleaned. This needs wsclean 3.5 or newer.
 
 What to know before using it:
 
-- Only phases are solved for, and they are the same for the whole band.
+- A screen is the same for the whole band.
+- The solver starts from no error at all, and gets lost when the phases are about a
+  radian or more. Starting from a complex gain for each antenna would help, and is
+  yet to be done. Nothing warns of a poor solution.
 - Each interval is its own dask task. The whole model is predicted again for every
   step of the solver, about ten times, which is most of the cost.
 - An island is still imaged with the one phase, that at its centre.
 - The images of the whole beam, and the restored cube, are not corrected.
 - The gains can absorb flux that the model lacks. Keep the order low.
+
+### Amplitudes
+
+Amplitudes are solved for and saved, and never applied to the model or the images.
+They are there to look for pointing errors: moving a Gaussian beam adds a slope to
+its log amplitude, which is what a screen of order 1 holds.
+
+```python
+from flint.cublet.screens import AntennaScreens
+
+screens = AntennaScreens.load(path)
+offsets = screens.pointing_offsets()  # radians, (time, antenna, l and m)
+```
+
+The offsets are from the mean of the array. All beams of an antenna share its
+pointing, so offsets that differ between beams are something else. Pointing moves
+slowly, so use an interval of ten minutes or more.
+
+Use `phase+amplitude` rather than `amplitude`, unless the phases are known to be
+good. In a simulation, phase errors of 0.1 radians left in the data put more than an
+arcminute of error into the offsets when only amplitudes were solved for. The two
+share one interval, so phases that move within it still do harm.
 
 The screens are saved as `*.c<cycle>r<round>-screens.npz` in the `--work-dir`.
 

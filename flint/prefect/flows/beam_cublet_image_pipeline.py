@@ -619,13 +619,16 @@ def image_beam_cublets(
             # New gains change what every component takes away, so the whole model is
             # subtracted again from the data
             if screen_options.antenna_screens and (cycle > 1 or round_number == rounds):
-                round_ms, screens = task_solve_and_subtract_screens.submit(
+                round_ms, solved_screens = task_solve_and_subtract_screens.submit(
                     ms=ms,
                     source_list=source_list,
                     output_column=residual_columns[subtractions % 2],
                     output_screens=work_dir / f"{ms.path.stem}.{round_tag}-screens.npz",
                     screen_options=screen_options,
                 ).result()
+                # Amplitudes alone leave nothing to correct the islands with
+                if "phase" in screen_options.screen_model:
+                    screens = solved_screens
                 subtractions += 1
                 continue
 

@@ -857,3 +857,27 @@ def test_flow_no_screens_by_default(fake_tasks, tmp_path) -> None:
     assert all(
         call["screens"] is None for call in fake_tasks["task_image_island"].calls
     )
+
+
+def test_flow_amplitude_screens_not_applied(fake_tasks, tmp_path) -> None:
+    """Amplitudes alone are solved for, and no island is imaged with them"""
+    flow_beam_cublet_image.fn(
+        beam_cublet_options=_options(tmp_path, cycles=2),
+        screen_options=ScreenOptions(antenna_screens=True, screen_model="amplitude"),
+    )
+    assert len(fake_tasks["task_solve_and_subtract_screens"].calls) == 2
+    assert all(
+        call["screens"] is None for call in fake_tasks["task_image_island"].calls
+    )
+
+
+def test_parser_screen_model() -> None:
+    args = get_parser().parse_args(
+        ["a.ms", "strategy.yaml", "wsclean.sif", "cluster.yaml"]
+        + ["--antenna-screens", "--screen-model", "phase+amplitude"]
+    )
+    options = create_options_from_parser(
+        parser_namespace=args, options_class=ScreenOptions
+    )
+    assert options.antenna_screens
+    assert options.screen_model == "phase+amplitude"

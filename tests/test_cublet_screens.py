@@ -93,7 +93,7 @@ def simulated(ms_example, tmp_path) -> Simulated:
     radius = float(np.linalg.norm(sky.lm, axis=1).max())
     with table(str(ms_example), ack=False, readonly=False) as tab:
         times, row_times = np.unique(tab.getcol("TIME"), return_inverse=True)
-        coefficients = rng.normal(0, 0.5, (len(times), NUM_ANTENNAS, 3))
+        coefficients = 1j * rng.normal(0, 0.5, (len(times), NUM_ANTENNAS, 3))
         uvw = _simulated_uvw(tab=tab, positions=positions, dec=phase_centre[1])
         data = np.zeros_like(tab.getcol("DATA"))
         for idx in range(len(times)):
@@ -127,6 +127,35 @@ def simulated(ms_example, tmp_path) -> Simulated:
         ),
         lm=sky.lm,
     )
+
+
+def predict_model(
+    simulated: Simulated, coefficients: np.ndarray | None = None
+) -> np.ndarray:
+    """Stokes I of the sources, through screens if given"""
+    screens = simulated.screens
+    if coefficients is None:
+        coefficients = np.zeros_like(screens.coefficients)
+    with table(f"{simulated.ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
+        frequency = np.squeeze(tab.getcol("CHAN_FREQ"))
+    sky = load_sky_components(simulated.source_list, screens.phase_centre, frequency)
+    with table(str(simulated.ms.path), ack=False) as tab:
+        row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
+        columns = [tab.getcol(key) for key in ("UVW", "ANTENNA1", "ANTENNA2")]
+    model = np.zeros((len(row_times), len(frequency)), dtype=complex)
+    for idx, coefficient in enumerate(coefficients):
+        rows = row_times == idx
+        uvw, ant1, ant2 = (column[rows] for column in columns)
+        model[rows] = predict_terms(
+            uvw=uvw,
+            frequency=frequency,
+            sky=sky,
+            basis=screen_basis(sky.lm, order=1, radius=screens.radius),
+            coefficients=coefficient,
+            ant1=ant1,
+            ant2=ant2,
+        )[..., 0]
+    return model
 
 
 def test_solve_and_subtract_screens(simulated, tmp_path) -> None:
@@ -204,6 +233,99 @@ def test_solve_ignores_flagged(simulated, tmp_path) -> None:
     )
     difference -= difference.mean(axis=1, keepdims=True)
     assert np.abs(difference).max() < 1e-4
+
+
+@pytest.fixture
+def mispointed(simulated) -> tuple[Simulated, np.ndarray]:
+    """The same sources without phase errors, where each dish points a little away
+    from where it should, through a Gaussian beam rather than a screen"""
+    rng = np.random.default_rng(3)
+    screens = simulated.screens
+    offsets = np.deg2rad(rng.normal(0, 2 / 60, (len(screens.times), NUM_ANTENNAS, 2)))
+    fwhm = 1.09 * 299792458.0 / screens.frequency / 12
+    with table(f"{simulated.ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
+        frequency = np.squeeze(tab.getcol("CHAN_FREQ"))
+    sky = load_sky_components(
+        simulated.source_list, screens.phase_centre, frequency=frequency
+    )
+
+    def log_beam(distance: np.ndarray) -> np.ndarray:
+        return -2 * np.log(2) * np.sum(distance**2, axis=-1) / fwhm**2
+
+    gains = np.exp(log_beam(sky.lm - offsets[:, :, None]) - log_beam(sky.lm))
+    with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
+        row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
+        ant1, ant2 = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
+        stokes_i = 0
+        for idx in range(len(sky.lm)):
+            one = slice(idx, idx + 1)
+            alone = predict_terms(
+                uvw=tab.getcol("UVW"),
+                frequency=frequency,
+                sky=type(sky)(*(field[one] for field in sky)),
+                basis=np.ones((1, 1)),
+                coefficients=np.zeros((NUM_ANTENNAS, 1)),
+                ant1=ant1,
+                ant2=ant2,
+            )[..., 0]
+            gain = gains[row_times, ant1, idx] * gains[row_times, ant2, idx]
+            stokes_i = stokes_i + alone * gain[:, None]
+        tab.putcol(
+            "DATA", (stokes_i[..., None] * np.array([1, 0, 0, 1])).astype(np.complex64)
+        )
+    return simulated, offsets
+
+
+@pytest.mark.parametrize("screen_model", ("amplitude", "phase+amplitude"))
+def test_amplitude_screens_find_pointing(mispointed, tmp_path, screen_model) -> None:
+    """The pointing of each dish is found, and nothing is corrected for it"""
+    simulated, offsets = mispointed
+    _, screens_path = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=ScreenOptions(screen_interval=5.0, screen_model=screen_model),
+    )
+
+    screens = AntennaScreens.load(screens_path)
+    expected = offsets - offsets.mean(axis=1, keepdims=True)
+    assert np.allclose(screens.pointing_offsets(), expected, atol=np.deg2rad(1 / 3600))
+    assert np.abs(screens.coefficients.imag).max() < 1e-3
+
+    sky_model = predict_model(simulated)
+    with table(str(simulated.ms.path), ack=False) as tab:
+        left = tab.getcol("DATA")[..., 0] - sky_model
+        assert np.abs(left).max() > 0.01
+        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=5e-3)
+
+
+def test_phase_and_amplitude_together(simulated, tmp_path) -> None:
+    """Both are found when both are there, and only the phases are subtracted"""
+    rng = np.random.default_rng(4)
+    amplitudes = rng.normal(0, 0.05, simulated.screens.coefficients.shape)
+    truth = simulated.screens.coefficients + amplitudes
+    with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
+        data = predict_model(simulated, coefficients=truth)[..., None]
+        tab.putcol("DATA", (data * np.array([1, 0, 0, 1])).astype(np.complex64))
+
+    _, screens_path = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=ScreenOptions(
+            screen_interval=5.0, screen_model="phase+amplitude"
+        ),
+    )
+
+    found = AntennaScreens.load(screens_path).coefficients
+    assert np.allclose(found.real, truth.real, atol=1e-4)
+    phases = found.imag - truth.imag
+    assert np.allclose(phases, phases.mean(axis=1, keepdims=True), atol=1e-4)
+    with table(str(simulated.ms.path), ack=False) as tab:
+        left = data[..., 0] - predict_model(simulated, coefficients=1j * truth.imag)
+        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=5e-3)
 
 
 def test_solve_refuses_to_overwrite(simulated, tmp_path) -> None:
@@ -302,13 +424,13 @@ def test_predict_terms(tmp_path) -> None:
     frequency = np.linspace(8e8, 1e9, 5)
     uvw = rng.normal(0, 800, (40, 3))
     ant1, ant2 = rng.integers(0, 6, (2, 40))
-    coefficients = rng.normal(0, 1, (6, 6))
+    coefficients = rng.normal(0, 1, (6, 6)) * 1j + rng.normal(0, 0.1, (6, 6))
     sky = load_sky_components(source_list, phase_centre, frequency)
     basis = screen_basis(sky.lm, order=2, radius=0.01)
 
     expected = np.zeros((40, 5, 6), dtype=complex)
     model = import_from_wsclean(str(source_list))
-    gains = np.exp(1j * coefficients @ basis.T)
+    gains = np.exp(coefficients @ basis.T)
     for idx in range(3):
         one = slice(idx, idx + 1)
         visibilities = wsclean_predict(
