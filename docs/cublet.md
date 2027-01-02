@@ -177,12 +177,15 @@ cleaned. This needs wsclean 3.5 or newer.
 What to know before using it:
 
 - A screen is the same for the whole band.
-- The model is smeared as the data are, by the width of a channel and by the turn of
-  the Earth in an integration. Both dim sources far from the phase centre on long
-  baselines, by up to a fifth at a degree on 6 km. Without it, the antennas on the
-  longest baselines seemed to point up to an arcminute away in a simulation where none
-  did. `--screen-no-smearing` leaves it out, to see what it does. The model that
-  crystalball subtracts when screens are off is not smeared.
+- `--screen-smearing` smears the model by the width of a channel and by the turn of
+  the Earth in an integration, as the data are. It is off by default, and belongs off
+  for components cleaned from the data: smearing stretches a source in the image, a
+  deep clean puts that stretch into its components, and smearing them again counts it
+  twice. In a simulation where no antenna pointed away, the wrong choice made the
+  antennas on the longest baselines seem to point up to an arcminute away, whichever
+  way it was wrong. A clean that is not deep leaves some smearing out of its
+  components. To check real data, solve both ways and look at the antennas on the
+  longest baselines.
 - The solver starts from no error at all, and gets lost when the phases are about a
   radian or more. Starting from a complex gain for each antenna would help, and is
   yet to be done.

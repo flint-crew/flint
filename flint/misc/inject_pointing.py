@@ -123,13 +123,13 @@ def inject_pointing(
     motion: NDArray,
     antennas: list[int],
     output_column: str,
-    smearing: bool = True,
+    smearing: bool = False,
     max_workers: int = 8,
 ) -> MS:
     """Add what moving the beam of some antennas changes, to a new column.
 
     ``log_beams`` has the beam of each group of channels, and ``motion`` is the l, m and
-    roll of the beam. The change is smeared as the solver takes the data to be.
+    roll of the beam, smeared if the solver smears its model.
     """
     from casacore.tables import table
 
@@ -276,7 +276,7 @@ def recover_pointing(
         motion=motion,
         antennas=antennas,
         output_column=inject_options.injected_column,
-        smearing=not screen_options.screen_no_smearing,
+        smearing=screen_options.screen_smearing,
         max_workers=inject_options.max_workers,
     )
     with dask.config.set(num_workers=inject_options.max_workers):

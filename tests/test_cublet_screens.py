@@ -129,7 +129,6 @@ def simulated(ms_example, tmp_path) -> Simulated:
         times, row_times = np.unique(tab.getcol("TIME"), return_inverse=True)
         coefficients = 1j * rng.normal(0, 0.5, (len(times), NUM_ANTENNAS, 3))
         uvw = _simulated_uvw(tab=tab, positions=positions, dec=phase_centre[1])
-        interval = tab.getcol("INTERVAL")
         data = np.zeros_like(tab.getcol("DATA"))
         for idx in range(len(times)):
             rows = row_times == idx
@@ -141,7 +140,6 @@ def simulated(ms_example, tmp_path) -> Simulated:
                 coefficients=coefficients[idx],
                 ant1=tab.getcol("ANTENNA1")[rows],
                 ant2=tab.getcol("ANTENNA2")[rows],
-                **smearing_of(ms_example, uvw[rows], interval[rows]),
             )[..., :1] * np.array([1, 0, 0, 1])
         tab.putcol("UVW", uvw)
         tab.putcol("DATA", data)
@@ -179,13 +177,11 @@ def predict_model(
     sky = load_sky_components(simulated.source_list, screens.phase_centre, frequency)
     with table(str(simulated.ms.path), ack=False) as tab:
         row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
-        columns = [
-            tab.getcol(key) for key in ("UVW", "ANTENNA1", "ANTENNA2", "INTERVAL")
-        ]
+        columns = [tab.getcol(key) for key in ("UVW", "ANTENNA1", "ANTENNA2")]
     model = np.zeros((len(row_times), len(frequency)), dtype=complex)
     for idx, coefficient in enumerate(coefficients):
         rows = row_times == idx
-        uvw, ant1, ant2, interval = (column[rows] for column in columns)
+        uvw, ant1, ant2 = (column[rows] for column in columns)
         model[rows] = predict_terms(
             uvw=uvw,
             frequency=frequency,
@@ -194,7 +190,6 @@ def predict_model(
             coefficients=coefficient,
             ant1=ant1,
             ant2=ant2,
-            **smearing_of(simulated.ms.path, uvw, interval),
         )[..., 0]
     return model
 
@@ -275,7 +270,9 @@ def test_solve_ignores_flagged(simulated, tmp_path) -> None:
     assert np.abs(difference).max() < 1e-4
 
 
-def put_seen_through(simulated: Simulated, gains: np.ndarray) -> None:
+def put_seen_through(
+    simulated: Simulated, gains: np.ndarray, smeared: bool = False
+) -> None:
     """Write the sources as seen with a (time, antenna, source, channel) gain"""
     with table(f"{simulated.ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
         frequency = np.squeeze(tab.getcol("CHAN_FREQ"))
@@ -286,7 +283,11 @@ def put_seen_through(simulated: Simulated, gains: np.ndarray) -> None:
         row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
         ant1, ant2 = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
         uvw = tab.getcol("UVW")
-        smearing = smearing_of(simulated.ms.path, uvw, tab.getcol("INTERVAL"))
+        smearing = (
+            smearing_of(simulated.ms.path, uvw, tab.getcol("INTERVAL"))
+            if smeared
+            else {}
+        )
         stokes_i = 0
         for idx in range(len(sky.lm)):
             one = slice(idx, idx + 1)
@@ -638,18 +639,24 @@ def test_smearing_matches_average() -> None:
     assert np.abs(smeared - expected).max() < 0.005
 
 
-def test_no_smearing(simulated, tmp_path) -> None:
-    """Without smearing the model is sharp, so does not take all of the data away"""
+@pytest.mark.parametrize("screen_smearing", (True, False))
+def test_smearing_is_asked_for(simulated, tmp_path, screen_smearing) -> None:
+    """Smeared data are only all taken away by a model that is smeared too"""
+    gains = np.ones((len(simulated.screens.times), NUM_ANTENNAS, 8, 1))
+    put_seen_through(simulated, gains=gains, smeared=True)
     ms, _ = solve_and_subtract_screens(
         ms=simulated.ms,
         source_list=simulated.source_list,
         output_column="RESIDUAL",
         output_screens=tmp_path / "screens.npz",
-        screen_options=ScreenOptions(screen_interval=5.0, screen_no_smearing=True),
+        screen_options=ScreenOptions(
+            screen_interval=5.0, screen_smearing=screen_smearing
+        ),
     )
     with table(str(ms.path), ack=False) as tab:
         crosses = tab.getcol("ANTENNA1") != tab.getcol("ANTENNA2")
-        assert np.abs(tab.getcol("RESIDUAL")[crosses]).max() > 0.01
+        left = np.abs(tab.getcol("RESIDUAL")[crosses]).max()
+    assert left < 1e-3 if screen_smearing else left > 0.01
 
 
 def test_screen_basis() -> None:

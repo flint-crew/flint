@@ -6,9 +6,10 @@ with those phases held. Only phases are ever applied. Amplitudes are saved to be
 looked at. A model component is given the phase of its own position, so there are no
 facets. Intervals of one kind share nothing, so each is a task of its own.
 
-The model is smeared as the data are, by the width of a channel and by the turn of the
-Earth within an integration, as both dim a source far from the phase centre on long
-baselines. Left out, that looks like an amplitude that falls away across the beam.
+The model can be smeared as the data are, by the width of a channel and by the turn of
+the Earth within an integration. Both dim a source far from the phase centre on long
+baselines, which is the same as stretching it in the image. Components cleaned from
+the data already hold that stretch, so smearing is off unless asked for.
 
 Visibilities follow ``V_pq = g_p M_pq conj(g_q)`` with ``g = exp(log amplitude +
 i phase)``, which is how DP3 and wsclean read the phases of an h5parm.
@@ -49,8 +50,8 @@ class ScreenOptions(BaseOptions):
     """Most iterations of the solver"""
     screen_prior: float = 1.0
     """Expected size of each screen term, in radians or log amplitude, which holds back terms the data do not constrain"""
-    screen_no_smearing: bool = False
-    """Predict the model without the smearing of a channel and of an integration"""
+    screen_smearing: bool = False
+    """Smear the model by the width of a channel and the turn of the Earth in an integration. Only for components that are the sky as it is: those cleaned from the data hold the smearing in their shape, and it would be counted twice"""
     screen_uvlambda_min: float = 0.0
     """Shorter baselines are not solved with, in wavelengths. The model is still subtracted from them"""
 
@@ -266,7 +267,7 @@ class ScreenModel(NamedTuple):
     channel_width: NDArray[np.floating]
     declination: float
     """Of the phase centre, in radians"""
-    smearing: bool = True
+    smearing: bool
 
     def predict(self, vis: Visibilities, coefficients: NDArray) -> NDArray:
         """``predict_terms`` of the baselines of ``vis``"""
@@ -618,9 +619,10 @@ def solve_and_subtract_screens(
     logger.info(
         f"Solving {len(chunks)} intervals with {len(sky.lm)} components and {basis.shape[1]} screen terms"
     )
-    # Measured at about 35 ns for each component of a visibility, and about 6 passes
+    # Measured at about 25 ns for each component of a visibility, a third more when
+    # smeared, and about 6 passes
     passes = 6 * (with_phase + with_amplitude) + 1
-    hours = 35e-9 * len(times) * len(frequency) * len(sky.lm) * passes / 3600
+    hours = 25e-9 * len(times) * len(frequency) * len(sky.lm) * passes / 3600
     logger.info(f"Expecting this to take in the order of {hours:.1f} core hours")
     (dataset,) = xds_from_ms(
         str(ms.path),
@@ -647,7 +649,7 @@ def solve_and_subtract_screens(
                 frequency=frequency,
                 channel_width=get_channel_widths(ms=ms),
                 declination=float(phase_centre[1]),
-                smearing=not screen_options.screen_no_smearing,
+                smearing=screen_options.screen_smearing,
             ),
             traverse=False,
         ),
