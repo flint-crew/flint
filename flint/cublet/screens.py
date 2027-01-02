@@ -70,18 +70,26 @@ class AntennaScreens(NamedTuple):
         basis = screen_basis(lm=lm, order=self.order, radius=self.radius)
         return self.coefficients.imag @ basis.T
 
+    def amplitude_slopes(self) -> NDArray[np.floating]:
+        """Slope of the log amplitude of each antenna, less the mean of the array, of
+        shape (time, antenna, 2) for a step of ``radius`` in l and m.
+
+        The mean is taken out as errors in the flux of the model look the same to
+        every antenna.
+        """
+        assert self.order > 0, "The screens have no slope"
+        slopes = self.coefficients.real[..., 1:3]
+        return slopes - slopes.mean(axis=1, keepdims=True)
+
     def pointing_offsets(self, dish_diameter: float = 12.0) -> NDArray[np.floating]:
         """The l and m each antenna points away from the mean of the array, in radians,
         of shape (time, antenna, 2).
 
-        The log of a Gaussian beam is a parabola, so moving it adds a slope. The mean is
-        taken out as errors in the flux of the model look the same to every antenna.
+        This takes the beam to be a Gaussian, whose log is a parabola, so moving it adds
+        a slope. ``holography_pointing_offsets`` uses the measured beam instead.
         """
-        assert self.order > 0, "Only a screen with a slope holds a pointing"
         fwhm = 1.09 * 299792458.0 / self.frequency / dish_diameter
-        slopes = self.coefficients.real[..., 1:3] / self.radius
-        slopes = slopes - slopes.mean(axis=1, keepdims=True)
-        return slopes * fwhm**2 / (4 * np.log(2))
+        return self.amplitude_slopes() / self.radius * fwhm**2 / (4 * np.log(2))
 
     def save(self, output: Path) -> Path:
         """Write the screens to a ``.npz`` file"""

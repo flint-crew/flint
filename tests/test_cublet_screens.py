@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
+import astropy.units as u
 import numpy as np
 import pytest
 from africanus.coordinates import lm_to_radec
@@ -14,7 +15,9 @@ from astropy.wcs import WCS
 from casacore.tables import table
 from eye_patch.naming import FITSMaskNames
 
+from flint.coadd.linmos import compute_pb_rotation_alpha
 from flint.cublet.islands import CubletRegion
+from flint.cublet.pointing import LogBeam, holography_pointing_offsets
 from flint.cublet.screens import (
     AntennaScreens,
     ScreenOptions,
@@ -27,7 +30,8 @@ from flint.cublet.screens import (
     write_phase_h5parm,
 )
 from flint.imager.wsclean import _resolve_wsclean_key_value_to_cli_str
-from flint.ms import MS
+from flint.misc.holo import load_beam_response, sample_beam_response
+from flint.ms import MS, get_freqs_from_ms, get_pol_axis_as_rad
 
 NUM_ANTENNAS = 36
 
@@ -235,6 +239,36 @@ def test_solve_ignores_flagged(simulated, tmp_path) -> None:
     assert np.abs(difference).max() < 1e-4
 
 
+def put_seen_through(simulated: Simulated, gains: np.ndarray) -> None:
+    """Write the sources as seen with a (time, antenna, source, channel) gain"""
+    with table(f"{simulated.ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
+        frequency = np.squeeze(tab.getcol("CHAN_FREQ"))
+    sky = load_sky_components(
+        simulated.source_list, simulated.screens.phase_centre, frequency=frequency
+    )
+    with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
+        row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
+        ant1, ant2 = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
+        stokes_i = 0
+        for idx in range(len(sky.lm)):
+            one = slice(idx, idx + 1)
+            alone = predict_terms(
+                uvw=tab.getcol("UVW"),
+                frequency=frequency,
+                sky=type(sky)(*(field[one] for field in sky)),
+                basis=np.ones((1, 1)),
+                coefficients=np.zeros((NUM_ANTENNAS, 1)),
+                ant1=ant1,
+                ant2=ant2,
+            )[..., 0]
+            stokes_i = stokes_i + alone * (
+                gains[row_times, ant1, idx] * gains[row_times, ant2, idx]
+            )
+        tab.putcol(
+            "DATA", (stokes_i[..., None] * np.array([1, 0, 0, 1])).astype(np.complex64)
+        )
+
+
 @pytest.fixture
 def mispointed(simulated) -> tuple[Simulated, np.ndarray]:
     """The same sources without phase errors, where each dish points a little away
@@ -253,26 +287,7 @@ def mispointed(simulated) -> tuple[Simulated, np.ndarray]:
         return -2 * np.log(2) * np.sum(distance**2, axis=-1) / fwhm**2
 
     gains = np.exp(log_beam(sky.lm - offsets[:, :, None]) - log_beam(sky.lm))
-    with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
-        row_times = np.unique(tab.getcol("TIME"), return_inverse=True)[1]
-        ant1, ant2 = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
-        stokes_i = 0
-        for idx in range(len(sky.lm)):
-            one = slice(idx, idx + 1)
-            alone = predict_terms(
-                uvw=tab.getcol("UVW"),
-                frequency=frequency,
-                sky=type(sky)(*(field[one] for field in sky)),
-                basis=np.ones((1, 1)),
-                coefficients=np.zeros((NUM_ANTENNAS, 1)),
-                ant1=ant1,
-                ant2=ant2,
-            )[..., 0]
-            gain = gains[row_times, ant1, idx] * gains[row_times, ant2, idx]
-            stokes_i = stokes_i + alone * gain[:, None]
-        tab.putcol(
-            "DATA", (stokes_i[..., None] * np.array([1, 0, 0, 1])).astype(np.complex64)
-        )
+    put_seen_through(simulated, gains=gains[..., None])
     return simulated, offsets
 
 
@@ -466,3 +481,119 @@ def test_interval_chunks() -> None:
     assert interval_chunks(times, interval=1e6) == (24,)
     with pytest.raises(ValueError, match="not in order of time"):
         interval_chunks(times[::-1], interval=20.0)
+
+
+@pytest.fixture
+def holofile(tmp_path) -> Path:
+    """Holography of a beam that is no Gaussian: long in one direction, lopsided, and
+    narrower at higher frequencies"""
+    pixel = np.deg2rad(2.0 / 60)
+    frequencies = np.linspace(7.4e8, 1.1e9, 7)
+    y, x = np.mgrid[-60:61, -60:61] * pixel
+    x = -x
+    planes = []
+    for frequency in frequencies:
+        fwhm = 1.09 * 299792458.0 / frequency / 12
+        along, across = (x + y) / np.sqrt(2) / 1.15, (x - y) / np.sqrt(2) / 0.9
+        radius = (along**2 + across**2) / fwhm**2
+        planes.append(
+            np.exp(-4 * np.log(2) * radius * (1 + 0.25 * radius) - 0.5 * x**3 / fwhm**3)
+        )
+    header = fits.Header()
+    header["CTYPE1"], header["CRPIX1"], header["CDELT1"] = "RA---SIN", 61, -2 / 60
+    header["CTYPE2"], header["CRPIX2"], header["CDELT2"] = "DEC--SIN", 61, 2 / 60
+    header["CTYPE3"], header["CRPIX3"] = "FREQ", 1
+    header["CRVAL3"], header["CDELT3"] = frequencies[0], np.diff(frequencies)[0]
+    path = tmp_path / "holography.fits"
+    fits.writeto(path, np.array(planes)[None, None].astype(np.float32), header)
+    return path
+
+
+def test_log_beam_matches_sampler(holofile) -> None:
+    """The beam is rotated and read as it is for the sky model and linmos"""
+    response = load_beam_response(holofile, beam=0)
+    frequency = np.linspace(8e8, 1e9, 20)
+    centre = np.deg2rad([120.0, -40.0])
+    lm = np.deg2rad([[0.5, 0.1], [-0.3, 0.4], [0.0, -0.6]])
+    log_beam = LogBeam(response, frequency=frequency, alpha=0.7)
+    for direction, found in zip(lm, log_beam(lm), strict=True):
+        sampled = sample_beam_response(
+            response,
+            beam_centre=SkyCoord(*centre, unit="rad"),
+            position=SkyCoord(*lm_to_radec(direction[None], centre)[0], unit="rad"),
+            freqs=frequency * u.Hz,
+            alpha=0.7,
+        )
+        assert np.isclose(found, np.log(sampled).mean(), atol=2e-3)
+
+
+def test_holography_pointing_offsets(simulated, holofile, tmp_path) -> None:
+    """Dishes that point away through the measured beam are found with it, and less
+    well when it is taken to be a Gaussian"""
+    rng = np.random.default_rng(5)
+    screens = simulated.screens
+    offsets = np.deg2rad(rng.normal(0, 1 / 60, (len(screens.times), NUM_ANTENNAS, 2)))
+    frequency = get_freqs_from_ms(simulated.ms)
+    alpha = compute_pb_rotation_alpha(get_pol_axis_as_rad(simulated.ms))
+    response = load_beam_response(holofile, beam=0)
+    centre = SkyCoord(*screens.phase_centre, unit="rad")
+
+    def power(lm: np.ndarray) -> np.ndarray:
+        """Few channels, as the sampler takes one position at a time"""
+        few = np.linspace(frequency[0], frequency[-1], 9)
+        radec = lm_to_radec(lm.reshape(-1, 2), screens.phase_centre)
+        sampled = [
+            sample_beam_response(
+                response,
+                beam_centre=centre,
+                position=SkyCoord(*position, unit="rad"),
+                freqs=few * u.Hz,
+                alpha=alpha,
+            )
+            for position in radec
+        ]
+        return np.array([np.interp(frequency, few, each) for each in sampled]).reshape(
+            *lm.shape[:-1], -1
+        )
+
+    # In the order the components are read, which is by flux
+    lm = load_sky_components(
+        simulated.source_list, screens.phase_centre, frequency=frequency
+    ).lm
+    gains = np.sqrt(power(lm - offsets[:, :, None]) / power(lm))
+    put_seen_through(simulated, gains=gains)
+
+    _, screens_path = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=ScreenOptions(
+            screen_interval=5.0, screen_model="phase+amplitude"
+        ),
+    )
+    found = AntennaScreens.load(screens_path)
+    expected = offsets - offsets.mean(axis=1, keepdims=True)
+    measured = holography_pointing_offsets(
+        found,
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        holofile=holofile,
+        beam=0,
+    )
+    error = np.rad2deg(np.std(measured - expected)) * 60
+    gaussian_error = np.rad2deg(np.std(found.pointing_offsets() - expected)) * 60
+    print(f"POINTING {error=} {gaussian_error=}")
+    assert error < 0.05
+    assert gaussian_error > 3 * error
+
+
+def test_holography_needs_amplitudes(simulated, holofile) -> None:
+    with pytest.raises(ValueError, match="no slope in amplitude"):
+        holography_pointing_offsets(
+            simulated.screens,
+            ms=simulated.ms,
+            source_list=simulated.source_list,
+            holofile=holofile,
+            beam=0,
+        )

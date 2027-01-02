@@ -196,6 +196,25 @@ screens = AntennaScreens.load(path)
 offsets = screens.pointing_offsets()  # radians, (time, antenna, l and m)
 ```
 
+This takes the beam to be a Gaussian. With a holography cube, the measured beam can be
+used instead, which finds the shift of the beam that gives the same slope:
+
+```python
+from flint.cublet.pointing import holography_pointing_offsets
+
+offsets = holography_pointing_offsets(
+    screens, ms=ms, source_list=source_list, holofile=holofile
+)
+```
+
+- `source_list` has to be the one the screens were solved with.
+- The cube has to be of the same footprint and band. It is rotated as it is for linmos.
+- The beam number is found from the measurement set, or set with `beam`.
+- Components where the response is under `min_response`, 0.2 by default, are not used.
+- All antennas are taken to have the beam of the cube, so a dish with a different beam
+  looks like one that points away.
+- An offset is NaN where no shift of the beam gives the slope.
+
 The offsets are from the mean of the array. All beams of an antenna share its
 pointing, so offsets that differ between beams are something else. Pointing moves
 slowly, so use an interval of ten minutes or more.
