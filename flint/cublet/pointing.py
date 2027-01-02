@@ -116,6 +116,14 @@ def motion_of_beam(beam_axes: NDArray, dish_axes: NDArray) -> NDArray[np.floatin
     ).T
 
 
+def move_beam(lm: NDArray, motion: NDArray) -> NDArray[np.floating]:
+    """Where each of the (source, 2) ``lm`` is in a beam that has moved by each (case, 3)
+    l, m and roll, of shape (case, source, 2)"""
+    east, north = np.moveaxis(lm - motion[:, None, :2], -1, 0)
+    cos, sin = np.cos(motion[:, 2:]), np.sin(motion[:, 2:])
+    return np.stack([east * cos - north * sin, east * sin + north * cos], axis=-1)
+
+
 class BeamFit:
     """Compares the screens of one beam with what moving the beam does to them"""
 
@@ -162,12 +170,8 @@ class BeamFit:
     def expected(self, motion: NDArray) -> NDArray[np.floating]:
         """What ``measured`` is for each (case, unknown) motion of the dish"""
         moved = motion @ self.motion[:, : motion.shape[1]].T
-        east, north = np.moveaxis(self.lm - moved[:, None, :2], -1, 0)
-        cos, sin = np.cos(moved[:, 2:]), np.sin(moved[:, 2:])
-        # Where each source is in a beam that was rolled from north through east
-        lm = np.stack([east * cos - north * sin, east * sin + north * cos], axis=-1)
         # Half, as an antenna gives the voltage and the holography is of power
-        change = (self.log_beam(lm) - self.still) / 2
+        change = (self.log_beam(move_beam(self.lm, moved)) - self.still) / 2
         return change * self.flux @ self.rotated
 
 

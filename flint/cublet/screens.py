@@ -244,6 +244,29 @@ class SkyModel(NamedTuple):
         )
 
 
+def predict_model(
+    uvw: NDArray,
+    frequency: NDArray,
+    sky: SkyComponents,
+    log_gains: NDArray,
+    ant1: NDArray,
+    ant2: NDArray,
+) -> NDArray[np.complexfloating]:
+    """Sum the components, of shape (row, channel), each with any (antenna, component)
+    log gain rather than that of a screen"""
+    return _predict_terms(
+        uvw,
+        frequency,
+        sky.lm,
+        sky.spectrum,
+        sky.shape,
+        np.ones((len(sky.lm), 1)),
+        log_gains.astype(np.complex128),
+        ant1,
+        ant2,
+    )[..., 0]
+
+
 def solve_screens(
     blocks: list[Visibilities],
     model: SkyModel,
@@ -465,6 +488,17 @@ def split_times(times: NDArray, interval: float) -> tuple[tuple[int, ...], NDArr
     return tuple(int(count) for count in counts), centres
 
 
+def add_column(ms: MS, column: str) -> None:
+    """Add a column that is like the one the measurement set tracks, if not there"""
+    from casacore.tables import makecoldesc, table
+
+    with table(str(ms.path), ack=False, readonly=False) as tab:
+        if column not in tab.colnames():
+            description = makecoldesc(ms.column, tab.getcoldesc(ms.column))
+            description["name"] = column
+            tab.addcols(description)
+
+
 def solve_and_subtract_screens(
     ms: MS,
     source_list: Path,
@@ -481,7 +515,7 @@ def solve_and_subtract_screens(
     """
     import dask
     import dask.array as da
-    from casacore.tables import makecoldesc, table
+    from casacore.tables import table
     from daskms import xds_from_ms, xds_to_table
 
     if output_column == ms.column:
@@ -496,11 +530,8 @@ def solve_and_subtract_screens(
         msg = "The interval of the amplitudes is shorter than that of the phases"
         raise ValueError(msg)
 
-    with table(str(ms.path), ack=False, readonly=False) as tab:
-        if output_column not in tab.colnames():
-            description = makecoldesc(ms.column, tab.getcoldesc(ms.column))
-            description["name"] = output_column
-            tab.addcols(description)
+    add_column(ms=ms, column=output_column)
+    with table(str(ms.path), ack=False) as tab:
         times = tab.getcol("TIME")
         for key in ("FIELD_ID", "DATA_DESC_ID"):
             if len(np.unique(tab.getcol(key))) != 1:

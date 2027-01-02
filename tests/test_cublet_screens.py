@@ -12,6 +12,7 @@ from africanus.coordinates import lm_to_radec
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.wcs import WCS
+from capn_crunch import create_options_from_parser
 from casacore.tables import table
 from eye_patch.naming import FITSMaskNames
 
@@ -31,6 +32,11 @@ from flint.cublet.screens import (
 )
 from flint.imager.wsclean import _resolve_wsclean_key_value_to_cli_str
 from flint.misc.holo import load_beam_response, sample_beam_response
+from flint.misc.inject_pointing import (
+    InjectPointingOptions,
+    recover_pointing,
+)
+from flint.misc.inject_pointing import get_parser as get_injection_parser
 from flint.ms import MS, get_freqs_from_ms, get_pol_axis_as_rad
 
 NUM_ANTENNAS = 36
@@ -269,7 +275,7 @@ def put_seen_through(simulated: Simulated, gains: np.ndarray) -> None:
                 ant2=ant2,
             )[..., 0]
             stokes_i = stokes_i + alone * (
-                gains[row_times, ant1, idx] * gains[row_times, ant2, idx]
+                gains[row_times, ant1, idx] * np.conj(gains[row_times, ant2, idx])
             )
         tab.putcol(
             "DATA", (stokes_i[..., None] * np.array([1, 0, 0, 1])).astype(np.complex64)
@@ -632,6 +638,29 @@ def test_log_beam_matches_sampler(holofile) -> None:
         assert np.isclose(found, np.log(sampled).mean(), atol=2e-3)
 
 
+def sampled_power(simulated: Simulated, holofile: Path, lm: np.ndarray) -> np.ndarray:
+    """The beam at each l and m, with an axis of channels, as the sky model has it"""
+    frequency = get_freqs_from_ms(simulated.ms)
+    phase_centre = simulated.screens.phase_centre
+    # Few channels, as the sampler takes one position at a time
+    few = np.linspace(frequency[0], frequency[-1], 9)
+    response = load_beam_response(holofile, beam=0)
+    alpha = compute_pb_rotation_alpha(get_pol_axis_as_rad(simulated.ms))
+    sampled = [
+        sample_beam_response(
+            response,
+            beam_centre=SkyCoord(*phase_centre, unit="rad"),
+            position=SkyCoord(*position, unit="rad"),
+            freqs=few * u.Hz,
+            alpha=alpha,
+        )
+        for position in lm_to_radec(lm.reshape(-1, 2), phase_centre)
+    ]
+    return np.array([np.interp(frequency, few, each) for each in sampled]).reshape(
+        *lm.shape[:-1], -1
+    )
+
+
 def test_holography_pointing_offsets(simulated, holofile, tmp_path) -> None:
     """Dishes that point away through the measured beam are found with it, and less
     well when it is taken to be a Gaussian"""
@@ -639,33 +668,15 @@ def test_holography_pointing_offsets(simulated, holofile, tmp_path) -> None:
     screens = simulated.screens
     offsets = np.deg2rad(rng.normal(0, 1 / 60, (len(screens.times), NUM_ANTENNAS, 2)))
     frequency = get_freqs_from_ms(simulated.ms)
-    alpha = compute_pb_rotation_alpha(get_pol_axis_as_rad(simulated.ms))
-    response = load_beam_response(holofile, beam=0)
-    centre = SkyCoord(*screens.phase_centre, unit="rad")
-
-    def power(lm: np.ndarray) -> np.ndarray:
-        """Few channels, as the sampler takes one position at a time"""
-        few = np.linspace(frequency[0], frequency[-1], 9)
-        radec = lm_to_radec(lm.reshape(-1, 2), screens.phase_centre)
-        sampled = [
-            sample_beam_response(
-                response,
-                beam_centre=centre,
-                position=SkyCoord(*position, unit="rad"),
-                freqs=few * u.Hz,
-                alpha=alpha,
-            )
-            for position in radec
-        ]
-        return np.array([np.interp(frequency, few, each) for each in sampled]).reshape(
-            *lm.shape[:-1], -1
-        )
 
     # In the order the components are read, which is by flux
     lm = load_sky_components(
         simulated.source_list, screens.phase_centre, frequency=frequency
     ).lm
-    gains = np.sqrt(power(lm - offsets[:, :, None]) / power(lm))
+    gains = np.sqrt(
+        sampled_power(simulated, holofile, lm - offsets[:, :, None])
+        / sampled_power(simulated, holofile, lm)
+    )
     put_seen_through(simulated, gains=gains)
 
     _, screens_path = solve_and_subtract_screens(
@@ -813,3 +824,134 @@ def test_find_pointing_needs_amplitudes(simulated, holofile) -> None:
     beam = SolvedBeam(simulated.screens, simulated.ms, simulated.source_list, beam=0)
     with pytest.raises(ValueError, match="no slope in amplitude"):
         find_pointing([beam], holofile=holofile)
+
+
+INJECTED_SCREENS = ScreenOptions(
+    screen_interval=5.0,
+    screen_amplitude_interval=3600.0,
+    screen_model="phase+amplitude",
+)
+
+
+@pytest.fixture
+def solved_screens(simulated, tmp_path) -> Path:
+    """The screens a flow would have left"""
+    _, path = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=INJECTED_SCREENS,
+    )
+    return path
+
+
+def test_recover_pointing(simulated, solved_screens, holofile) -> None:
+    """The error that is added is what the beam sampler gives, all of it is found, and
+    the data are not touched"""
+    with table(str(simulated.ms.path), ack=False) as tab:
+        before = tab.getcol("DATA")
+        names = simulated.screens.antenna_names[[4, 20]]
+    recovery = recover_pointing(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        screens_path=solved_screens,
+        holofile=holofile,
+        inject_options=InjectPointingOptions(
+            antennas=tuple(names), offset_arcsec=(30.0, -20.0)
+        ),
+        screen_options=INJECTED_SCREENS,
+        beam=0,
+    )
+    assert recovery.antennas == list(names)
+    assert np.allclose(recovery.fraction, 1, atol=0.05)
+    assert np.allclose(recovery.found, recovery.expected, atol=np.deg2rad(2 / 3600))
+    assert np.abs(recovery.others).max() < np.deg2rad(1 / 3600)
+
+    screens = simulated.screens
+    lm = load_sky_components(
+        simulated.source_list, screens.phase_centre, get_freqs_from_ms(simulated.ms)
+    ).lm
+    moved = np.zeros((len(screens.times), NUM_ANTENNAS, 1, 2))
+    moved[:, [4, 20]] = np.deg2rad([30 / 3600, -20 / 3600])
+    gains = (
+        np.sqrt(
+            sampled_power(simulated, holofile, lm - moved)
+            / sampled_power(simulated, holofile, lm)
+        )
+        * np.exp(1j * screens.phases(lm))[..., None]
+    )
+    with table(str(simulated.ms.path), ack=False) as tab:
+        assert np.array_equal(tab.getcol("DATA"), before)
+        injected = tab.getcol("INJECTED_DATA")
+        crosses = tab.getcol("ANTENNA1") != tab.getcol("ANTENNA2")
+    put_seen_through(simulated, gains=gains)
+    with table(str(simulated.ms.path), ack=False) as tab:
+        expected = tab.getcol("DATA")
+    added = np.abs(expected - before)[crosses].max()
+    assert added > 0.01
+    assert np.abs(injected - expected)[crosses].max() < 0.1 * added
+
+
+def test_recover_pointing_roll(simulated, solved_screens, holofile) -> None:
+    """Rolled about a boresight to the south, the beam moves sideways"""
+    ra, dec = np.rad2deg(simulated.screens.phase_centre)
+    recovery = recover_pointing(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        screens_path=solved_screens,
+        holofile=holofile,
+        inject_options=InjectPointingOptions(
+            offset_arcsec=(0.0, 0.0), roll_deg=0.3, boresight_deg=(ra, dec - 2)
+        ),
+        screen_options=INJECTED_SCREENS,
+        beam=0,
+    )
+    assert len(recovery.antennas) == 3
+    # North goes to the east
+    sideways = np.sin(np.deg2rad(2)) * np.deg2rad(0.3)
+    assert np.allclose(recovery.expected, [sideways, 0], atol=1e-7)
+    # The beam also turns about its own centre, which a fit of offsets alone mistakes
+    # for a little more or less of one
+    assert np.allclose(recovery.fraction, 1, atol=0.1)
+
+
+def test_recover_pointing_refuses(simulated, solved_screens, holofile) -> None:
+    """Nothing is written over the data, and only antennas that exist are moved"""
+    shared = {
+        "ms": simulated.ms,
+        "source_list": simulated.source_list,
+        "screens_path": solved_screens,
+        "holofile": holofile,
+        "screen_options": INJECTED_SCREENS,
+        "beam": 0,
+    }
+    with pytest.raises(ValueError, match="have to differ"):
+        recover_pointing(
+            inject_options=InjectPointingOptions(injected_column="DATA"), **shared
+        )
+    with pytest.raises(ValueError, match="No antennas called"):
+        recover_pointing(
+            inject_options=InjectPointingOptions(antennas=("nope",)), **shared
+        )
+    with pytest.raises(ValueError, match="nothing to find"):
+        recover_pointing(
+            inject_options=InjectPointingOptions(offset_arcsec=(0.0, 0.0)), **shared
+        )
+
+
+def test_inject_pointing_parser() -> None:
+    args = get_injection_parser().parse_args(
+        ["a.ms", "sources.txt", "screens.npz", "holo.fits"]
+        + ["--antennas", "ak01", "ak02", "--offset-arcsec", "-30", "10"]
+        + ["--screen-amplitude-interval", "300"]
+    )
+    options = create_options_from_parser(
+        parser_namespace=args, options_class=InjectPointingOptions
+    )
+    assert options.antennas == ("ak01", "ak02")
+    assert options.offset_arcsec == (-30.0, 10.0)
+    screen_options = create_options_from_parser(
+        parser_namespace=args, options_class=ScreenOptions
+    )
+    assert screen_options.screen_amplitude_interval == 300

@@ -250,6 +250,35 @@ All motions are from the mean of the array. Before believing them:
 - **Use `phase+amplitude`**, unless the phases are known to be good. Phase errors left in
   the data look like a loss of amplitude.
 
+#### Adding a known error
+
+`flint_misc_inject_pointing` tests whether an error of a known size can be found in
+real data. It adds what three dishes that point 30 arcseconds away would change, solves
+for the screens again, and logs how much of the error came back:
+
+```bash
+flint_misc_inject_pointing beam.ms <stem>.to-c1r1-sources.txt \
+    <stem>.c1r1-screens.npz holography.fits --screen-amplitude-interval 600
+```
+
+- Give the source list with the same `c<cycle>r<round>` as the screens, and the same
+  `--screen-` options as the flow was run with. The model and order are read from the
+  screens.
+- `--antennas`, `--offset-arcsec` and `--roll-deg` change the error.
+- The data are not changed. Two columns are added to the measurement set, each as large
+  as the data, so there has to be room for them. They can be deleted after.
+- It solves as many intervals as the flow did, on one machine with `--max-workers`
+  threads.
+
+Close to 100% should come back, and the other antennas should hardly move. If not, look
+for a warning on components under `min_response`, which are solved with but not used to
+find the pointing. `--min-response` can be lowered to include them.
+
+An error that comes back shows that the solver copes with the noise, flags and coverage
+of the data. It does not show that the pointing found without it is right: in a
+simulation with 80% of the flux in the model all of the error came back, while the
+pointing itself was wrong by an arcminute. Only beams that agree can show that.
+
 The screens are saved as `*.c<cycle>r<round>-screens.npz` in the `--work-dir`.
 
 ## A restored cube
