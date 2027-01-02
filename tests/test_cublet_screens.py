@@ -18,10 +18,9 @@ from flint.cublet.islands import CubletRegion
 from flint.cublet.screens import (
     AntennaScreens,
     ScreenOptions,
-    corrupt_and_sum,
     interval_chunks,
-    load_sky_cells,
-    predict_cells,
+    load_sky_components,
+    predict_terms,
     screen_basis,
     solve_and_subtract_screens,
     write_island_gains,
@@ -88,23 +87,26 @@ def simulated(ms_example, tmp_path) -> Simulated:
     source_list = tmp_path / "sky-sources.txt"
     source_list.write_text("\n".join(lines) + "\n")
 
-    sky = load_sky_cells(source_list, phase_centre=phase_centre, cell=1e-6)
+    sky = load_sky_components(
+        source_list, phase_centre=phase_centre, frequency=frequency
+    )
     radius = float(np.linalg.norm(sky.lm, axis=1).max())
     with table(str(ms_example), ack=False, readonly=False) as tab:
         times, row_times = np.unique(tab.getcol("TIME"), return_inverse=True)
         coefficients = rng.normal(0, 0.5, (len(times), NUM_ANTENNAS, 3))
         uvw = _simulated_uvw(tab=tab, positions=positions, dec=phase_centre[1])
-        model = predict_cells(uvw=uvw, frequency=frequency, sky=sky)
         data = np.zeros_like(tab.getcol("DATA"))
         for idx in range(len(times)):
             rows = row_times == idx
-            data[rows] = corrupt_and_sum(
-                model=model[rows],
-                coefficients=coefficients[idx],
+            data[rows] = predict_terms(
+                uvw=uvw[rows],
+                frequency=frequency,
+                sky=sky,
                 basis=screen_basis(sky.lm, order=1, radius=radius),
+                coefficients=coefficients[idx],
                 ant1=tab.getcol("ANTENNA1")[rows],
                 ant2=tab.getcol("ANTENNA2")[rows],
-            )[..., None] * np.array([1, 0, 0, 1])
+            )[..., :1] * np.array([1, 0, 0, 1])
         tab.putcol("UVW", uvw)
         tab.putcol("DATA", data)
         tab.putcol("FLAG", np.zeros(data.shape, dtype=bool))
@@ -137,7 +139,7 @@ def test_solve_and_subtract_screens(simulated, tmp_path) -> None:
         source_list=simulated.source_list,
         output_column="RESIDUAL",
         output_screens=tmp_path / "screens.npz",
-        screen_options=ScreenOptions(screen_interval=5.0, screen_cell=0.01),
+        screen_options=ScreenOptions(screen_interval=5.0),
     )
 
     assert ms.column == "RESIDUAL"
@@ -171,7 +173,7 @@ def test_solve_on_cluster(simulated, tmp_path) -> None:
             source_list=simulated.source_list,
             output_column="RESIDUAL",
             output_screens=tmp_path / "screens.npz",
-            screen_options=ScreenOptions(screen_interval=5.0, screen_cell=0.01),
+            screen_options=ScreenOptions(screen_interval=5.0),
             dask_client=client,
         )
 
@@ -195,7 +197,7 @@ def test_solve_ignores_flagged(simulated, tmp_path) -> None:
         source_list=simulated.source_list,
         output_column="RESIDUAL",
         output_screens=tmp_path / "screens.npz",
-        screen_options=ScreenOptions(screen_interval=5.0, screen_cell=0.01),
+        screen_options=ScreenOptions(screen_interval=5.0),
     )
     difference = (
         AntennaScreens.load(screens_path).coefficients - simulated.screens.coefficients
@@ -280,6 +282,52 @@ def test_write_island_gains(simulated, tmp_path) -> None:
         "apply_facet_solutions", (h5parm, soltab)
     )
     assert command.cmd == f"-apply-facet-solutions {h5parm} phase000"
+
+
+def test_predict_terms(tmp_path) -> None:
+    """The sum matches codex-africanus given one component at a time, with the gain of
+    the exact position of each, for points and Gaussians"""
+    from africanus.rime import wsclean_predict
+    from crystalball.wsclean import import_from_wsclean
+
+    source_list = tmp_path / "sources.txt"
+    source_list.write_text(
+        "Format = Name, Type, Ra, Dec, I, SpectralIndex, LogarithmicSI, ReferenceFrequency='9e8', MajorAxis, MinorAxis, Orientation\n"
+        "a,POINT,12:00:30.0,-30.10.00.0,2.0,[0.5,-0.2],false,9e8,,,\n"
+        "b,GAUSSIAN,12:00:30.1,-30.10.01.0,1.5,[-0.3,0.1],false,9e8,40.0,15.0,35.0\n"
+        "c,GAUSSIAN,11:58:00.0,-29.40.00.0,1.0,[0.0,0.0],false,9e8,20.0,20.0,0.0\n"
+    )
+    rng = np.random.default_rng(2)
+    phase_centre = np.deg2rad([180.0, -30.0])
+    frequency = np.linspace(8e8, 1e9, 5)
+    uvw = rng.normal(0, 800, (40, 3))
+    ant1, ant2 = rng.integers(0, 6, (2, 40))
+    coefficients = rng.normal(0, 1, (6, 6))
+    sky = load_sky_components(source_list, phase_centre, frequency)
+    basis = screen_basis(sky.lm, order=2, radius=0.01)
+
+    expected = np.zeros((40, 5, 6), dtype=complex)
+    model = import_from_wsclean(str(source_list))
+    gains = np.exp(1j * coefficients @ basis.T)
+    for idx in range(3):
+        one = slice(idx, idx + 1)
+        visibilities = wsclean_predict(
+            uvw,
+            sky.lm[one],
+            model.source_type[one],
+            model.flux[one],
+            model.spi[one],
+            model.log_poly[one],
+            model.ref_freq[one],
+            model.gauss_shape[one],
+            frequency,
+        )
+        gain = gains[ant1, idx] * np.conj(gains[ant2, idx])
+        expected += visibilities * gain[:, None, None] * basis[idx]
+
+    found = predict_terms(uvw, frequency, sky, basis, coefficients, ant1, ant2)
+    assert np.allclose(found, expected, rtol=1e-9, atol=1e-9)
+    assert np.abs(found).max() > 1
 
 
 def test_screen_basis() -> None:

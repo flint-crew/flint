@@ -11,9 +11,11 @@ how DP3 and wsclean read the phases of an h5parm.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import numba
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -34,8 +36,6 @@ class ScreenOptions(BaseOptions):
     """Order of the polynomial over the beam. 0 is a phase alone, 1 adds a gradient and 2 a curvature"""
     screen_interval: float = 60.0
     """Seconds of data each set of screens is solved with"""
-    screen_cell: float = 5.0
-    """Components within a cell of this many arcminutes share a phase. Each cell needs the memory of a model column"""
     screen_iterations: int = 15
     """Most iterations of the solver"""
     screen_prior: float = 1.0
@@ -86,15 +86,15 @@ class AntennaScreens(NamedTuple):
         return cls(**fields)
 
 
-class SkyCells(NamedTuple):
-    """Model components, and the cell of sky each is in"""
+class SkyComponents(NamedTuple):
+    """Model components, as the prediction reads them"""
 
-    components: dict[str, NDArray]
-    """Arguments of the ``codex-africanus`` prediction, one entry for each component"""
-    cell_of: NDArray[np.integer]
-    """Cell of each component"""
     lm: NDArray[np.floating]
-    """Centre of each cell, of shape (cell, 2)"""
+    """Direction of each component, of shape (component, 2)"""
+    spectrum: NDArray[np.floating]
+    """Flux density of each component, of shape (component, channel)"""
+    shape: NDArray[np.floating]
+    """FWHM of the axes, and the position angle, in radians. A point has axes of 0"""
 
 
 def screen_basis(lm: NDArray, order: int, radius: float) -> NDArray[np.floating]:
@@ -111,57 +111,94 @@ def screen_basis(lm: NDArray, order: int, radius: float) -> NDArray[np.floating]
     )
 
 
-def _differential(
-    coefficients: NDArray, basis: NDArray, ant1: NDArray, ant2: NDArray
-) -> NDArray[np.complexfloating]:
-    """The gain of each baseline towards each direction, of shape (row, direction)"""
-    phases = coefficients @ basis.T
-    return np.exp(1j * (phases[ant1] - phases[ant2])).astype(np.complex64)
+@numba.njit(nogil=True, cache=True)
+def _predict_terms(
+    uvw, frequency, lm, spectrum, shape, basis, phases, ant1, ant2
+):  # pragma: no cover
+    num_rows, num_channels, num_terms = len(uvw), len(frequency), basis.shape[1]
+    terms = np.zeros((num_rows, num_channels, num_terms), dtype=np.complex128)
+    turns = 2 * np.pi / 299792458.0
+    width = np.pi / (2 * np.sqrt(np.log(2.0)) * 299792458.0)
+
+    for row in range(num_rows):
+        u, v, w = uvw[row]
+        for source in range(len(lm)):
+            l, m = lm[source]  # noqa: E741
+            n = np.sqrt(1 - l * l - m * m) - 1
+            delay = turns * (u * l + v * m + w * n)
+            screen = phases[ant1[row], source] - phases[ant2[row], source]
+
+            major, minor, angle = shape[source]
+            along = width * major * (u * np.sin(angle) + v * np.cos(angle))
+            across = width * minor * (u * np.cos(angle) - v * np.sin(angle))
+            extent = along * along + across * across
+
+            for channel in range(num_channels):
+                nu = frequency[channel]
+                amplitude = spectrum[source, channel]
+                if extent > 0:
+                    amplitude *= np.exp(-extent * nu * nu)
+                phase = delay * nu + screen
+                value = amplitude * complex(np.cos(phase), np.sin(phase))
+                for term in range(num_terms):
+                    terms[row, channel, term] += basis[source, term] * value
+    return terms
 
 
-def corrupt_and_sum(
-    model: NDArray,
-    coefficients: NDArray,
+def predict_terms(
+    uvw: NDArray,
+    frequency: NDArray,
+    sky: SkyComponents,
     basis: NDArray,
+    coefficients: NDArray,
     ant1: NDArray,
     ant2: NDArray,
 ) -> NDArray[np.complexfloating]:
-    """Give each direction of a (row, channel, direction) model its gain, and add them"""
-    gains = _differential(coefficients, basis, ant1, ant2)
-    return np.einsum("rcd,rd->rc", model, gains, optimize=True)
+    """Sum the components, each with the gain of its own position, once for each term
+    of the screen and weighted by that term. Gives (row, channel, term).
+
+    The first term is always 1, so the first sum is the model. The others are how the
+    model changes with the screens.
+    """
+    return _predict_terms(
+        uvw,
+        frequency,
+        sky.lm,
+        sky.spectrum,
+        sky.shape,
+        basis,
+        coefficients @ basis.T,
+        ant1,
+        ant2,
+    )
 
 
 def solve_screens(
     data: NDArray,
     weights: NDArray,
-    model: NDArray,
-    basis: NDArray,
+    predict: Callable[[NDArray], NDArray],
     ant1: NDArray,
     ant2: NDArray,
     num_antennas: int,
+    num_terms: int,
     iterations: int = 15,
     prior: float = 1.0,
     tolerance: float = 1e-4,
-) -> NDArray[np.floating]:
-    """Fit the screens of all antennas together, towards all directions at once, to
-    one interval of Stokes I.
+) -> tuple[NDArray[np.floating], NDArray[np.complexfloating]]:
+    """Fit the screens of all antennas together, with the whole model, to one interval
+    of Stokes I. Gives the (antenna, term) coefficients, and the model seen through them.
 
-    ``data`` and ``weights`` are (row, channel), and ``model`` adds a direction. The
-    result is (antenna, term). A visibility only depends on the two antennas of its
-    baseline, so the normal equations of this Gauss-Newton fit are sums of small blocks.
+    ``data`` and ``weights`` are (row, channel), and ``predict`` is ``predict_terms`` of
+    the coefficients. A visibility only depends on the two antennas of its baseline, so
+    the normal equations of this Gauss-Newton fit are sums of small blocks.
     """
-    num_terms = basis.shape[1]
     coefficients = np.zeros((num_antennas, num_terms))
     # Autocorrelations know nothing of the phase
     weights = np.where((ant1 != ant2)[:, None], weights, 0.0)
     used = weights > 0
-    if not used.any():
-        return coefficients
 
     def residual_of(trial: NDArray) -> tuple[NDArray, NDArray]:
-        gains = _differential(trial, basis, ant1, ant2)
-        # One sum over directions for each term. That of the first term is the model
-        terms = (model * gains[:, None, :]) @ basis.astype(np.float32)
+        terms = predict(trial)
         return terms, np.where(used, data - terms[..., 0], 0.0)
 
     def cost_of(residual: NDArray, trial: NDArray) -> float:
@@ -169,6 +206,9 @@ def solve_screens(
         return chi + float(np.sum(trial**2)) / prior**2
 
     terms, residual = residual_of(coefficients)
+    if not used.any():
+        return coefficients, terms[..., 0]
+
     for _ in range(iterations):
         # Weights are only right relative to each other, so scale by the scatter seen
         variance = float(np.sum(weights * np.abs(residual) ** 2)) / (2 * used.sum())
@@ -213,58 +253,26 @@ def solve_screens(
         if np.abs(step).max() < tolerance:
             break
 
-    return coefficients
+    return coefficients, terms[..., 0]
 
 
-def load_sky_cells(source_list: Path, phase_centre: NDArray, cell: float) -> SkyCells:
-    """Read a wsclean source list, grouping its components into cells of sky.
-
-    Cells follow position and not island, as the number of an island only holds
-    within a cycle. ``cell`` is the width in radians.
-    """
+def load_sky_components(
+    source_list: Path, phase_centre: NDArray, frequency: NDArray
+) -> SkyComponents:
+    """Read a wsclean source list"""
     from africanus.coordinates import radec_to_lm
+    from africanus.model.wsclean import spectra
     from crystalball.wsclean import import_from_wsclean
 
     model = import_from_wsclean(str(source_list))
-    lm = radec_to_lm(model.radec, phase_centre)
-    _, cell_of = np.unique(np.round(lm / cell), axis=0, return_inverse=True)
-    cell_of = cell_of.reshape(-1)
-    counts = np.bincount(cell_of)
-    centres = np.stack(
-        [np.bincount(cell_of, weights=lm[:, axis]) / counts for axis in (0, 1)], axis=1
+    gaussian = model.source_type == "GAUSSIAN"
+    return SkyComponents(
+        lm=radec_to_lm(model.radec, phase_centre),
+        spectrum=spectra(
+            model.flux, model.spi, model.log_poly, model.ref_freq, frequency
+        ),
+        shape=np.where(gaussian[:, None], model.gauss_shape, 0.0),
     )
-    logger.info(f"{len(lm)} components are in {len(centres)} cells")
-    return SkyCells(
-        components={
-            "lm": lm,
-            "source_type": model.source_type,
-            "flux": model.flux,
-            "coeffs": model.spi,
-            "log_poly": model.log_poly,
-            "ref_freq": model.ref_freq,
-            "gauss_shape": model.gauss_shape,
-        },
-        cell_of=cell_of,
-        lm=centres,
-    )
-
-
-def predict_cells(
-    uvw: NDArray, frequency: NDArray, sky: SkyCells
-) -> NDArray[np.complexfloating]:
-    """Predict each cell on its own, giving (row, channel, cell). No gains are applied"""
-    from africanus.rime import wsclean_predict
-
-    num_cells = len(sky.lm)
-    model = np.zeros((len(uvw), len(frequency), num_cells), dtype=np.complex64)
-    for cell in range(num_cells):
-        chosen = sky.cell_of == cell
-        model[..., cell] = wsclean_predict(
-            uvw,
-            frequency=frequency,
-            **{name: values[chosen] for name, values in sky.components.items()},
-        )[..., 0]
-    return model
 
 
 def solve_and_subtract_block(
@@ -275,14 +283,12 @@ def solve_and_subtract_block(
     ant1: NDArray,
     ant2: NDArray,
     frequency: NDArray,
-    sky: SkyCells,
+    sky: SkyComponents,
     basis: NDArray,
     num_antennas: int,
     options: ScreenOptions,
 ) -> tuple[NDArray, NDArray]:
     """One interval: the data less the corrupted model, and the coefficients found"""
-    model = predict_cells(uvw=uvw, frequency=frequency, sky=sky)
-
     feeds = [0, -1]  # XX and YY
     unusable = flag[..., feeds].any(axis=-1) | ~np.isfinite(data[..., feeds]).all(-1)
     stokes_i = np.where(unusable, 0, data[..., feeds].mean(axis=-1))
@@ -290,21 +296,30 @@ def solve_and_subtract_block(
     usable = ~unusable & (uvlambda >= options.screen_uvlambda_min)
     weights = np.where(usable, weight[:, feeds].mean(axis=1)[:, None], 0.0)
 
-    coefficients = solve_screens(
+    def predict(trial: NDArray) -> NDArray:
+        return predict_terms(
+            uvw=uvw,
+            frequency=frequency,
+            sky=sky,
+            basis=basis,
+            coefficients=trial,
+            ant1=ant1,
+            ant2=ant2,
+        )
+
+    coefficients, model = solve_screens(
         data=stokes_i,
         weights=weights,
-        model=model,
-        basis=basis,
+        predict=predict,
         ant1=ant1,
         ant2=ant2,
         num_antennas=num_antennas,
+        num_terms=basis.shape[1],
         iterations=options.screen_iterations,
         prior=options.screen_prior,
     )
     residual = data.copy()
-    residual[..., feeds] -= corrupt_and_sum(
-        model=model, coefficients=coefficients, basis=basis, ant1=ant1, ant2=ant2
-    )[..., None]
+    residual[..., feeds] -= model[..., None]
     return residual.astype(data.dtype), coefficients
 
 
@@ -361,17 +376,17 @@ def solve_and_subtract_screens(
         antenna_names = np.array(tab.getcol("NAME"))
         antenna_positions = tab.getcol("POSITION")
 
-    sky = load_sky_cells(
-        source_list=source_list,
-        phase_centre=phase_centre,
-        cell=np.deg2rad(screen_options.screen_cell / 60),
+    sky = load_sky_components(
+        source_list=source_list, phase_centre=phase_centre, frequency=frequency
     )
     # Scaled so that every term is about 1 at most over the model
     radius = max(float(np.linalg.norm(sky.lm, axis=1).max()), 1e-4)
     basis = screen_basis(lm=sky.lm, order=screen_options.screen_order, radius=radius)
 
     chunks = interval_chunks(times=times, interval=screen_options.screen_interval)
-    logger.info(f"Solving {len(chunks)} intervals with {basis.shape[1]} screen terms")
+    logger.info(
+        f"Solving {len(chunks)} intervals with {len(sky.lm)} components and {basis.shape[1]} screen terms"
+    )
     (dataset,) = xds_from_ms(
         str(ms.path),
         columns=[ms.column, "FLAG", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2"],
