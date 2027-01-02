@@ -12,6 +12,7 @@ import numpy as np
 from casacore.tables import table
 from numpy.typing import NDArray
 
+from flint.casa import flagdata
 from flint.exceptions import MSError
 from flint.logging import logger
 from flint.ms import check_column_in_ms, critical_ms_interaction, describe_ms
@@ -376,6 +377,29 @@ def flag_ms_aoflagger(ms: MS, container: Path) -> MS:
     # been implemented
     ms = flag_ms_zero_uvws(ms=ms)
 
+    return ms
+
+
+def flag_ms_shadow(ms: MS | Path | HasMS, casa_container: Path | None) -> MS:
+    """Add flags to antennas shadowed by another. Skipped without a CASA container."""
+    ms = MS.cast(ms)
+    if casa_container is None:
+        logger.warning(f"No CASA container, not flagging shadowing in {ms.path!s}")
+        return ms
+
+    # The container only binds resolved directories, so symlinks must not reach it
+    ms_path = ms.path.resolve()
+    flagdata(
+        container=casa_container,
+        bind_dirs=ms_path.parent,
+        vis=str(ms_path),
+        mode="shadow",
+        tolerance=0.0,
+        # Antennas missing from the observation have zero UVWs, and would
+        # otherwise appear to shadow every other antenna
+        uvrange=">0.01m",
+        flagbackup=False,
+    )
     return ms
 
 

@@ -48,6 +48,7 @@ from flint.prefect.common.imaging import (
     convolve_mfs_beam_images_to_common_resolution,
     linmos_stokes_channel_groups_to_cubes,
     task_common_beam_from_beam_shapes,
+    task_flag_ms_shadow,
     task_flatten_mask,
     task_get_channel_images_from_paths,
     task_get_mfs_image_from_paths,
@@ -252,7 +253,12 @@ def process_science_fields_pol(
                     casa_container=pol_field_options.casa_container,
                     rename=True,
                 )
-                corrected_mss.append(corrected_ms)
+                corrected_mss.append(
+                    task_flag_ms_shadow.submit(
+                        ms=corrected_ms,
+                        casa_container=pol_field_options.casa_container,
+                    )
+                )
 
             assert len(corrected_mss) == len(science_mss), (
                 "Number of corrected MSs does not match number of input MSs"

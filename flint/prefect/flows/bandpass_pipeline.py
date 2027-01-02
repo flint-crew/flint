@@ -26,7 +26,7 @@ from flint.calibrate.aocalibrate import (
     flag_aosolutions,
     select_aosolution_for_ms,
 )
-from flint.flagging import flag_ms_aoflagger
+from flint.flagging import flag_ms_aoflagger, flag_ms_shadow
 from flint.logging import logger
 from flint.ms import preprocess_askap_ms, split_by_field
 from flint.naming import get_sbid_from_path
@@ -44,6 +44,7 @@ from flint.sky_model import get_1934_model
 task_extract_correct_bandpass_pointing = task(extract_correct_bandpass_pointing)
 task_preprocess_askap_ms = task(preprocess_askap_ms)
 task_flag_ms_aoflagger = task(flag_ms_aoflagger)
+task_flag_ms_shadow = task(flag_ms_shadow)
 task_create_calibrate_cmd = task(create_calibrate_cmd)
 task_split_by_field = task(split_by_field)
 task_select_solution_for_ms = task(select_aosolution_for_ms)
@@ -169,6 +170,9 @@ def run_bandpass_stage(
         ms=preprocess_bandpass_mss,
         container=bandpass_options.flagger_container,
     )
+    flag_bandpass_mss = task_flag_ms_shadow.map(
+        ms=flag_bandpass_mss, casa_container=bandpass_options.casa_container
+    )
     calibrate_cmds = task_create_calibrate_cmd.map(
         ms=flag_bandpass_mss,
         calibrate_model=model_path,
@@ -186,6 +190,9 @@ def run_bandpass_stage(
         )
         flag_bandpass_mss = task_flag_ms_aoflagger.map(
             ms=apply_cmds, container=bandpass_options.flagger_container
+        )
+        flag_bandpass_mss = task_flag_ms_shadow.map(
+            ms=flag_bandpass_mss, casa_container=bandpass_options.casa_container
         )
         calibrate_cmds = task_create_calibrate_cmd.map(
             ms=flag_bandpass_mss,

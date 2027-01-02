@@ -42,6 +42,8 @@ class BandpassOptions(BaseOptions):
     """Path to the singularity aoflagger container"""
     calibrate_container: Path | None = None
     """Path to the singularity calibrate container"""
+    casa_container: Path | None = None
+    """Path to the singularity CASA container. If set, antennas shadowed by another are flagged after each run of aoflagger"""
     expected_ms: int = 36
     """The expected number of measurement set files to find"""
     smooth_solutions: bool = False

@@ -1,16 +1,25 @@
 # Flagging Visibilities
 
-`Flint` currently flags visibilities through three main mechanisms:
+`Flint` currently flags visibilities through four main mechanisms:
 
 1. Running a containerised `aoflagger` with an `ASKAP.lua` strategy (see `flint.data.aoflagger`)
-2. Flagging known bad systematics
-3. Flagging channels with too little valid data left
+2. Flagging shadowed antennas with CASA
+3. Flagging known bad systematics
+4. Flagging channels with too little valid data left
 
 ## Flagging with `aoflagger`
 
 Automated RFI flagging is carried out with `aoflagger`. We have packaged with `flint` a customised `lua` script that attempts to craft an appropriate flagging strategy. This `lua` script flags based on smoothness along the frequency axis. Flagging occurs per baseline on each of the recorded instrumental polarisation products.
 
 The default `ASKAP.lua` strategy adds to the existing set of flags. It first sets the existing flags aside, so that they do not change what `aoflagger` detects and are not grown by it, and joins them back in at the end. Any flags that are set to `True` in the input measurement set are therefore retained after processing, so data that arrives over-flagged stays that way. Data values that are either not-a-number (NaN) or zero are also flagged.
+
+## Flagging shadowed antennas
+
+Late or early in a track one antenna can block the view of another. When a CASA container is given, the bandpass, continuum and RACS-all flows run CASA's `flagdata` in its `shadow` mode after each `aoflagger` step. It only adds to the existing flags. It also runs if `aoflagger` was skipped. The polarisation flow does not run `aoflagger`, and instead flags shadowing in CASDA measurement sets once they are preprocessed.
+
+Measurement sets from CASDA can keep rows for antennas that were not in the observation, with a `uvw` of `(0, 0, 0)`. These would appear to shadow every other antenna, so baselines under 0.01 m are ignored.
+
+This functionality is implemented in the `flint.flagging.flag_ms_shadow` function.
 
 ## Manual flagging
 

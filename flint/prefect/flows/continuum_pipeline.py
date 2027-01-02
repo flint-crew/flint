@@ -53,6 +53,7 @@ from flint.prefect.common.imaging import (
     task_create_image_mask_model,
     task_dp3_selfcal_ms,
     task_flag_ms_aoflagger,
+    task_flag_ms_shadow,
     task_gaincal_applycal_ms,
     task_potato_peel,
     task_preprocess_askap_ms,
@@ -249,7 +250,9 @@ def preprocess_science_mss(
                     ms=preprocessed_mss,
                     bandpass_table=field_options.casda_bandpass_table,
                 )
-        return preprocessed_mss
+        return task_flag_ms_shadow.map(
+            ms=preprocessed_mss, casa_container=field_options.casa_container
+        )
 
     # TODO: This will likely need to be expanded should any
     # other calibration strategies get added
@@ -285,6 +288,9 @@ def preprocess_science_mss(
 
     flagged_mss = task_flag_ms_aoflagger.map(
         ms=apply_solutions_cmds, container=field_options.flagger_container
+    )
+    flagged_mss = task_flag_ms_shadow.map(
+        ms=flagged_mss, casa_container=field_options.casa_container
     )
     column_rename_mss = task_rename_column_in_ms.map(
         ms=flagged_mss,
