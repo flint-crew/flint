@@ -17,15 +17,15 @@ from eye_patch.naming import FITSMaskNames
 
 from flint.coadd.linmos import compute_pb_rotation_alpha
 from flint.cublet.islands import CubletRegion
-from flint.cublet.pointing import LogBeam, holography_pointing_offsets
+from flint.cublet.pointing import LogBeam, SolvedBeam, find_pointing
 from flint.cublet.screens import (
     AntennaScreens,
     ScreenOptions,
-    interval_chunks,
     load_sky_components,
     predict_terms,
     screen_basis,
     solve_and_subtract_screens,
+    split_times,
     write_island_gains,
     write_phase_h5parm,
 )
@@ -66,6 +66,22 @@ def _simulated_uvw(tab: table, positions: np.ndarray, dec: float) -> np.ndarray:
     )
 
 
+def write_sources(path: Path, lm: np.ndarray, phase_centre: np.ndarray) -> Path:
+    """Points of 5 Jy, 5/2 Jy, 5/3 Jy and so on"""
+    lines = [
+        "Format = Name, Type, Ra, Dec, I, SpectralIndex, LogarithmicSI, ReferenceFrequency='887500000', MajorAxis, MinorAxis, Orientation"
+    ]
+    for idx, radec in enumerate(lm_to_radec(lm, phase_centre)):
+        sky = SkyCoord(*radec, unit="rad")
+        ra = sky.ra.to_string("hourangle", sep=":", precision=6)
+        dec = sky.dec.to_string("deg", sep=".", precision=6)
+        lines.append(
+            f"s0c{idx},POINT,{ra},{dec},{5 / (idx + 1)},[0.0],false,887500000,,,"
+        )
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
 @pytest.fixture
 def simulated(ms_example, tmp_path) -> Simulated:
     """Eight sources, seen through a different gradient over each antenna and time"""
@@ -77,19 +93,9 @@ def simulated(ms_example, tmp_path) -> Simulated:
     with table(f"{ms_example}/ANTENNA", ack=False) as tab:
         names, positions = np.array(tab.getcol("NAME")), tab.getcol("POSITION")
 
-    lines = [
-        "Format = Name, Type, Ra, Dec, I, SpectralIndex, LogarithmicSI, ReferenceFrequency='887500000', MajorAxis, MinorAxis, Orientation"
-    ]
-    lm = rng.uniform(-0.012, 0.012, (8, 2))
-    for idx, radec in enumerate(lm_to_radec(lm, phase_centre)):
-        sky = SkyCoord(*radec, unit="rad")
-        ra = sky.ra.to_string("hourangle", sep=":", precision=6)
-        dec = sky.dec.to_string("deg", sep=".", precision=6)
-        lines.append(
-            f"s0c{idx},POINT,{ra},{dec},{5 / (idx + 1)},[0.0],false,887500000,,,"
-        )
-    source_list = tmp_path / "sky-sources.txt"
-    source_list.write_text("\n".join(lines) + "\n")
+    source_list = write_sources(
+        tmp_path / "sky-sources.txt", rng.uniform(-0.012, 0.012, (8, 2)), phase_centre
+    )
 
     sky = load_sky_components(
         source_list, phase_centre=phase_centre, frequency=frequency
@@ -120,8 +126,10 @@ def simulated(ms_example, tmp_path) -> Simulated:
         ms=MS(path=Path(ms_example), column="DATA"),
         source_list=source_list,
         screens=AntennaScreens(
-            coefficients=coefficients,
+            phase=coefficients.imag,
             times=times,
+            log_amplitude=np.zeros((0, NUM_ANTENNAS, 3)),
+            amplitude_times=np.array([]),
             order=1,
             radius=radius,
             phase_centre=phase_centre,
@@ -139,7 +147,7 @@ def predict_model(
     """Stokes I of the sources, through screens if given"""
     screens = simulated.screens
     if coefficients is None:
-        coefficients = np.zeros_like(screens.coefficients)
+        coefficients = np.zeros_like(screens.phase)
     with table(f"{simulated.ms.path}/SPECTRAL_WINDOW", ack=False) as tab:
         frequency = np.squeeze(tab.getcol("CHAN_FREQ"))
     sky = load_sky_components(simulated.source_list, screens.phase_centre, frequency)
@@ -185,7 +193,8 @@ def test_solve_and_subtract_screens(simulated, tmp_path) -> None:
 
     found = AntennaScreens.load(screens_path)
     assert np.allclose(found.times, simulated.screens.times)
-    difference = found.coefficients - simulated.screens.coefficients
+    assert found.log_amplitude.shape == (0, NUM_ANTENNAS, 3)
+    difference = found.phase - simulated.screens.phase
     # No baseline sees what is common to all antennas
     difference -= difference.mean(axis=1, keepdims=True)
     assert np.abs(difference).max() < 1e-4
@@ -232,9 +241,7 @@ def test_solve_ignores_flagged(simulated, tmp_path) -> None:
         output_screens=tmp_path / "screens.npz",
         screen_options=ScreenOptions(screen_interval=5.0),
     )
-    difference = (
-        AntennaScreens.load(screens_path).coefficients - simulated.screens.coefficients
-    )
+    difference = AntennaScreens.load(screens_path).phase - simulated.screens.phase
     difference -= difference.mean(axis=1, keepdims=True)
     assert np.abs(difference).max() < 1e-4
 
@@ -300,29 +307,41 @@ def test_amplitude_screens_find_pointing(mispointed, tmp_path, screen_model) -> 
         source_list=simulated.source_list,
         output_column="RESIDUAL",
         output_screens=tmp_path / "screens.npz",
-        screen_options=ScreenOptions(screen_interval=5.0, screen_model=screen_model),
+        screen_options=ScreenOptions(
+            screen_interval=5.0,
+            screen_amplitude_interval=5.0,
+            screen_model=screen_model,
+        ),
     )
 
     screens = AntennaScreens.load(screens_path)
     expected = offsets - offsets.mean(axis=1, keepdims=True)
-    assert np.allclose(screens.pointing_offsets(), expected, atol=np.deg2rad(1 / 3600))
-    assert np.abs(screens.coefficients.imag).max() < 1e-3
+    error = np.rad2deg(screens.pointing_offsets() - expected) * 3600
+    # The phases are solved for first, and so without the amplitudes
+    assert np.abs(error).max() < (1 if screen_model == "amplitude" else 8)
+    assert np.abs(screens.phase).max(initial=0) < 0.03
 
     sky_model = predict_model(simulated)
     with table(str(simulated.ms.path), ack=False) as tab:
         left = tab.getcol("DATA")[..., 0] - sky_model
+        # As what the amplitudes do to the phases is subtracted with them
+        tolerance = (
+            5e-3 if screen_model == "amplitude" else 0.02 * np.abs(sky_model).max()
+        )
         assert np.abs(left).max() > 0.01
-        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=5e-3)
+        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=tolerance)
 
 
-def test_phase_and_amplitude_together(simulated, tmp_path) -> None:
-    """Both are found when both are there, and only the phases are subtracted"""
+def test_amplitudes_held_longer_than_phases(simulated, tmp_path) -> None:
+    """Phases that change with every integration do not reach amplitudes that are the
+    same for all of them, and only the phases are subtracted"""
     rng = np.random.default_rng(4)
-    amplitudes = rng.normal(0, 0.05, simulated.screens.coefficients.shape)
-    truth = simulated.screens.coefficients + amplitudes
+    log_amplitude = rng.normal(0, 0.02, (NUM_ANTENNAS, 3))
+    phase = simulated.screens.phase
     with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
-        data = predict_model(simulated, coefficients=truth)[..., None]
-        tab.putcol("DATA", (data * np.array([1, 0, 0, 1])).astype(np.complex64))
+        data = predict_model(simulated, coefficients=log_amplitude + 1j * phase)
+        data = data[..., None] * np.array([1, 0, 0, 1])
+        tab.putcol("DATA", data.astype(np.complex64))
 
     _, screens_path = solve_and_subtract_screens(
         ms=simulated.ms,
@@ -330,17 +349,91 @@ def test_phase_and_amplitude_together(simulated, tmp_path) -> None:
         output_column="RESIDUAL",
         output_screens=tmp_path / "screens.npz",
         screen_options=ScreenOptions(
-            screen_interval=5.0, screen_model="phase+amplitude"
+            screen_interval=5.0,
+            screen_amplitude_interval=3600.0,
+            screen_model="phase+amplitude",
         ),
     )
 
-    found = AntennaScreens.load(screens_path).coefficients
-    assert np.allclose(found.real, truth.real, atol=1e-4)
-    phases = found.imag - truth.imag
-    assert np.allclose(phases, phases.mean(axis=1, keepdims=True), atol=1e-4)
+    found = AntennaScreens.load(screens_path)
+    assert len(found.times) == len(simulated.screens.times) > 1
+    assert found.log_amplitude.shape == (1, NUM_ANTENNAS, 3)
+    assert np.allclose(found.log_amplitude[0], log_amplitude, atol=2e-3)
+    difference = found.phase - phase
+    difference -= difference.mean(axis=1, keepdims=True)
+    assert np.abs(difference).max() < 0.02
     with table(str(simulated.ms.path), ack=False) as tab:
-        left = data[..., 0] - predict_model(simulated, coefficients=1j * truth.imag)
-        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=5e-3)
+        left = data[..., 0] - predict_model(simulated, coefficients=1j * phase)
+        scale = np.abs(data).max()
+        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=0.02 * scale)
+
+
+def test_bad_antennas_are_not_solutions(simulated, tmp_path) -> None:
+    """An antenna that is flagged, or only holds noise, is NaN and leaves the others
+    alone. So does a flagged row without a baseline"""
+    rng = np.random.default_rng(6)
+    with table(str(simulated.ms.path), ack=False, readonly=False) as tab:
+        ant1, ant2 = tab.getcol("ANTENNA1"), tab.getcol("ANTENNA2")
+        data, flag, uvw = (tab.getcol(key) for key in ("DATA", "FLAG", "UVW"))
+        flag[(ant1 == 3) | (ant2 == 3)] = True
+        noisy = (ant1 == 7) | (ant2 == 7)
+        noise = rng.normal(0, 3, (2, *data[noisy].shape))
+        data[noisy] = noise[0] + 1j * noise[1]
+        row = np.flatnonzero((ant1 == 0) & (ant2 == 1))[0]
+        uvw[row], flag[row] = np.nan, True
+        for key, values in (("DATA", data), ("FLAG", flag), ("UVW", uvw)):
+            tab.putcol(key, values)
+
+    _, screens_path = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=ScreenOptions(
+            screen_interval=5.0,
+            screen_amplitude_interval=3600.0,
+            screen_model="phase+amplitude",
+        ),
+    )
+    found = AntennaScreens.load(screens_path)
+    assert np.isnan(found.phase[:, 3]).all()
+    assert np.array_equal(
+        np.flatnonzero(np.isnan(found.log_amplitude[0]).any(axis=-1)), [3, 7]
+    )
+    offsets = np.rad2deg(found.pointing_offsets()[0]) * 60
+    assert np.nanmax(np.abs(offsets)) < 0.3
+    # What can not be solved for is left uncorrected
+    assert np.array_equal(
+        found.phases(simulated.lm)[:, 3], np.zeros((len(found.times), 8))
+    )
+
+
+def test_lost_fit_is_not_a_solution(simulated, tmp_path) -> None:
+    """A solver that runs out of steps gives no phases, and the model is subtracted
+    without any"""
+    ms, screens_path = solve_and_subtract_screens(
+        ms=simulated.ms,
+        source_list=simulated.source_list,
+        output_column="RESIDUAL",
+        output_screens=tmp_path / "screens.npz",
+        screen_options=ScreenOptions(screen_interval=5.0, screen_iterations=1),
+    )
+    assert np.isnan(AntennaScreens.load(screens_path).phase).all()
+    model = predict_model(simulated)
+    with table(str(ms.path), ack=False) as tab:
+        left = tab.getcol("DATA")[..., 0] - model
+        assert np.allclose(tab.getcol("RESIDUAL")[..., 0], left, atol=1e-4)
+
+
+def test_relative_log_amplitude_ignores_wild(simulated) -> None:
+    values = np.random.default_rng(0).normal(0, 0.01, (2, NUM_ANTENNAS, 3))
+    values[0, 5] = 30.0
+    values[0, 6] = np.nan
+    screens = simulated.screens._replace(log_amplitude=values)
+    relative = screens.relative_log_amplitude()
+    others = np.delete(np.arange(NUM_ANTENNAS), [5, 6])
+    assert np.allclose(relative[0, others].mean(axis=0), 0)
+    assert np.isnan(relative[0, 6]).all()
 
 
 def test_solve_refuses_to_overwrite(simulated, tmp_path) -> None:
@@ -475,21 +568,33 @@ def test_screen_basis() -> None:
     )
 
 
-def test_interval_chunks() -> None:
+def test_split_times() -> None:
     times = np.repeat(np.arange(6) * 10.0, 4)
-    assert interval_chunks(times, interval=20.0) == (8, 8, 8)
-    assert interval_chunks(times, interval=1e6) == (24,)
+    counts, centres = split_times(times, interval=20.0)
+    assert counts == (8, 8, 8)
+    assert np.allclose(centres, [5, 25, 45])
+    assert split_times(times, interval=1e6)[0] == (24,)
     with pytest.raises(ValueError, match="not in order of time"):
-        interval_chunks(times[::-1], interval=20.0)
+        split_times(times[::-1], interval=20.0)
+
+
+def test_split_times_with_gaps() -> None:
+    """The centre nearest each time is that of its own interval, even where an interval
+    is only partly filled"""
+    times = np.array([0.0, 10, 20, 30, 40, 50, 60, 200, 290, 300])
+    counts, centres = split_times(times, interval=60.0)
+    assert counts == (6, 1, 1, 1, 1)
+    nearest = np.abs(times[:, None] - centres).argmin(axis=1)
+    assert np.array_equal(nearest, np.repeat(np.arange(len(counts)), counts))
 
 
 @pytest.fixture
 def holofile(tmp_path) -> Path:
     """Holography of a beam that is no Gaussian: long in one direction, lopsided, and
     narrower at higher frequencies"""
-    pixel = np.deg2rad(2.0 / 60)
+    pixel = np.deg2rad(1.0 / 60)
     frequencies = np.linspace(7.4e8, 1.1e9, 7)
-    y, x = np.mgrid[-60:61, -60:61] * pixel
+    y, x = np.mgrid[-120:121, -120:121] * pixel
     x = -x
     planes = []
     for frequency in frequencies:
@@ -500,8 +605,8 @@ def holofile(tmp_path) -> Path:
             np.exp(-4 * np.log(2) * radius * (1 + 0.25 * radius) - 0.5 * x**3 / fwhm**3)
         )
     header = fits.Header()
-    header["CTYPE1"], header["CRPIX1"], header["CDELT1"] = "RA---SIN", 61, -2 / 60
-    header["CTYPE2"], header["CRPIX2"], header["CDELT2"] = "DEC--SIN", 61, 2 / 60
+    header["CTYPE1"], header["CRPIX1"], header["CDELT1"] = "RA---SIN", 121, -1 / 60
+    header["CTYPE2"], header["CRPIX2"], header["CDELT2"] = "DEC--SIN", 121, 1 / 60
     header["CTYPE3"], header["CRPIX3"] = "FREQ", 1
     header["CRVAL3"], header["CDELT3"] = frequencies[0], np.diff(frequencies)[0]
     path = tmp_path / "holography.fits"
@@ -569,31 +674,142 @@ def test_holography_pointing_offsets(simulated, holofile, tmp_path) -> None:
         output_column="RESIDUAL",
         output_screens=tmp_path / "screens.npz",
         screen_options=ScreenOptions(
-            screen_interval=5.0, screen_model="phase+amplitude"
+            screen_interval=5.0,
+            screen_amplitude_interval=5.0,
+            screen_model="phase+amplitude",
         ),
     )
     found = AntennaScreens.load(screens_path)
     expected = offsets - offsets.mean(axis=1, keepdims=True)
-    measured = holography_pointing_offsets(
-        found,
-        ms=simulated.ms,
-        source_list=simulated.source_list,
+    pointing = find_pointing(
+        [SolvedBeam(found, ms=simulated.ms, source_list=simulated.source_list, beam=0)],
         holofile=holofile,
-        beam=0,
     )
+    measured = pointing.offsets
+    assert np.array_equal(pointing.rotation, np.zeros(measured.shape[:2]))
     error = np.rad2deg(np.std(measured - expected)) * 60
     gaussian_error = np.rad2deg(np.std(found.pointing_offsets() - expected)) * 60
-    print(f"POINTING {error=} {gaussian_error=}")
     assert error < 0.05
     assert gaussian_error > 3 * error
 
 
-def test_holography_needs_amplitudes(simulated, holofile) -> None:
+@pytest.fixture
+def rolled_beams(simulated, holofile, tmp_path):
+    """Makes the amplitude screens of beams of dishes that point away and are rolled, by
+    turning the sky with rotation matrices"""
+    response = load_beam_response(holofile, beam=0)
+    frequency = get_freqs_from_ms(simulated.ms)
+    alpha = compute_pb_rotation_alpha(get_pol_axis_as_rad(simulated.ms))
+    boresight = SkyCoord(*simulated.screens.phase_centre, unit="rad")
+
+    def make(places: list, offsets: np.ndarray, rolls: np.ndarray, order: int = 1):
+        rng = np.random.default_rng(7)
+        beams = []
+        for idx, (east, north) in enumerate(places):
+            centre = boresight.spherical_offsets_by(east * u.deg, north * u.deg)
+            phase_centre = np.array([centre.ra.rad, centre.dec.rad])
+            source_list = write_sources(
+                tmp_path / f"beam{idx}-sources.txt",
+                rng.uniform(-0.012, 0.012, (12, 2)),
+                phase_centre,
+            )
+            sky = load_sky_components(source_list, phase_centre, frequency)
+            positions = SkyCoord(*lm_to_radec(sky.lm, phase_centre).T, unit="rad")
+
+            def log_power(offset: np.ndarray, roll: float) -> np.ndarray:
+                """The sky as the dish has it, where nothing but the sky has moved"""
+                pointed = boresight.spherical_offsets_by(*(offset * u.rad))
+                frame = pointed.skyoffset_frame(rotation=roll * u.rad)
+                seen = positions.transform_to(frame)
+                seen = SkyCoord(seen.lon, seen.lat, frame=boresight.skyoffset_frame())
+                few = np.linspace(frequency[0], frequency[-1], 9) * u.Hz
+                return np.array(
+                    [
+                        np.log(
+                            sample_beam_response(
+                                response, centre, position, freqs=few, alpha=alpha
+                            )
+                        ).mean()
+                        for position in seen.icrs
+                    ]
+                )
+
+            still = log_power(np.zeros(2), 0.0)
+            flux = sky.spectrum.mean(axis=1)[:, None]
+            basis = screen_basis(sky.lm, order=order, radius=0.02)
+            fitter = np.linalg.pinv(flux * basis) * flux.T
+            log_amplitude = [
+                fitter @ (log_power(offset, roll) - still) / 2
+                for offset, roll in zip(offsets, rolls, strict=True)
+            ]
+            screens = simulated.screens._replace(
+                log_amplitude=np.array(log_amplitude)[None],
+                amplitude_times=np.array([0.0]),
+                phase_centre=phase_centre,
+                order=order,
+                radius=0.02,
+                antenna_names=simulated.screens.antenna_names[: len(offsets)],
+            )
+            beams.append(
+                SolvedBeam(screens, ms=simulated.ms, source_list=source_list, beam=0)
+            )
+        return beams
+
+    return make
+
+
+PLACES = [(-2.5, -1.0), (2.5, 1.5), (0.5, -2.0), (-0.5, 2.0)]
+
+
+def test_find_pointing_with_roll(rolled_beams, holofile) -> None:
+    """The offset and roll of each dish are found from four beams, and the screens are
+    not explained without the roll"""
+    rng = np.random.default_rng(8)
+    offsets = np.deg2rad(rng.normal(0, 0.5 / 60, (8, 2)))
+    rolls = np.deg2rad(rng.normal(0, 0.2, 8))
+    beams = rolled_beams(PLACES, offsets, rolls)
+
+    found = find_pointing(beams, holofile=holofile, solve_rotation=True)
+    without = find_pointing(beams, holofile=holofile)
+
+    roll_error = np.rad2deg(found.rotation[0] - (rolls - rolls.mean()))
+    offset_error = np.rad2deg(found.offsets[0] - (offsets - offsets.mean(axis=0))) * 60
+    assert np.abs(roll_error).max() < 0.02
+    assert np.abs(offset_error).max() < 0.05
+    assert without.misfit.mean() > 5 * found.misfit.mean()
+    assert np.array_equal(without.rotation, np.zeros((1, 8)))
+
+
+def test_one_beam_with_roll(rolled_beams, holofile) -> None:
+    """One beam needs curved screens to show a roll, which its shape alone gives"""
+    rolls = np.deg2rad([1.0, -1.0, 0.5, -0.5])
+    offsets = np.zeros((4, 2))
+    flat = rolled_beams([(0, 0)], offsets, rolls)
+    with pytest.raises(ValueError, match="A roll needs more than one beam"):
+        find_pointing(flat, holofile=holofile, solve_rotation=True)
+
+    curved = rolled_beams([(0, 0)], offsets, rolls, order=2)
+    found = find_pointing(curved, holofile=holofile, solve_rotation=True)
+    assert np.allclose(np.rad2deg(found.rotation[0]), np.rad2deg(rolls), atol=0.2)
+
+
+def test_find_pointing_marks_wild_dishes(rolled_beams, holofile) -> None:
+    """One dish that no motion explains does not stop or move the others"""
+    rng = np.random.default_rng(8)
+    offsets = np.deg2rad(rng.normal(0, 0.5 / 60, (8, 2)))
+    beams = rolled_beams(PLACES, offsets, np.zeros(8))
+    for solved in beams:
+        solved.screens.log_amplitude[0, 2] = 5.0
+    beams[1].screens.log_amplitude[0, 4] = np.nan
+
+    found = find_pointing(beams, holofile=holofile, solve_rotation=True)
+    good = [0, 1, 3, 5, 6, 7]
+    assert np.isnan(found.offsets[0, [2, 4]]).all()
+    expected = offsets[good] - offsets[good].mean(axis=0)
+    assert np.allclose(found.offsets[0, good], expected, atol=np.deg2rad(0.05 / 60))
+
+
+def test_find_pointing_needs_amplitudes(simulated, holofile) -> None:
+    beam = SolvedBeam(simulated.screens, simulated.ms, simulated.source_list, beam=0)
     with pytest.raises(ValueError, match="no slope in amplitude"):
-        holography_pointing_offsets(
-            simulated.screens,
-            ms=simulated.ms,
-            source_list=simulated.source_list,
-            holofile=holofile,
-            beam=0,
-        )
+        find_pointing([beam], holofile=holofile)

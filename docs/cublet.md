@@ -158,8 +158,10 @@ Notes on the island options:
 sketch and has not been run on real data. By default it is off.
 
 `--screen-model` sets what is solved for: `phase`, `amplitude` or `phase+amplitude`.
-Each is a polynomial over the beam for each antenna, of `--screen-order`, held for
-`--screen-interval` seconds. Once the first cycle ends, each round:
+Each is a polynomial over the beam for each antenna, of `--screen-order`. Phases are
+held for `--screen-interval` seconds. Amplitudes are held for the longer
+`--screen-amplitude-interval`, and solved for after the phases within it. Once the
+first cycle ends, and then in each round:
 
 1. solves for the screens of all antennas at once, with every component found so far
 2. subtracts the model, with the phases of the screens applied, from the data as first given
@@ -176,9 +178,13 @@ What to know before using it:
 - A screen is the same for the whole band.
 - The solver starts from no error at all, and gets lost when the phases are about a
   radian or more. Starting from a complex gain for each antenna would help, and is
-  yet to be done. Nothing warns of a poor solution.
+  yet to be done.
+- An antenna without data, or whose solution does not settle, is NaN in the saved
+  screens and left uncorrected. If many antennas do not settle, all are. The log says
+  how many.
 - Each interval is its own dask task. The whole model is predicted again for every
-  step of the solver, about ten times, which is most of the cost.
+  step of the solver, which is most of the cost. Amplitudes about double it. The log
+  says how many core hours to expect.
 - An island is still imaged with the one phase, that at its centre.
 - The images of the whole beam, and the restored cube, are not corrected.
 - The gains can absorb flux that the model lacks. Keep the order low.
@@ -196,33 +202,53 @@ screens = AntennaScreens.load(path)
 offsets = screens.pointing_offsets()  # radians, (time, antenna, l and m)
 ```
 
-This takes the beam to be a Gaussian. With a holography cube, the measured beam can be
-used instead, which finds the shift of the beam that gives the same slope:
+This takes the beam to be a Gaussian. With a holography cube, the measured beams can be
+used instead. This finds the one motion of each dish that gives the amplitudes of
+every beam it is given:
 
 ```python
-from flint.cublet.pointing import holography_pointing_offsets
+from flint.cublet.pointing import SolvedBeam, find_pointing
 
-offsets = holography_pointing_offsets(
-    screens, ms=ms, source_list=source_list, holofile=holofile
+pointing = find_pointing(
+    [
+        SolvedBeam(screens, ms=ms, source_list=source_list),
+        SolvedBeam(other_screens, ms=other_ms, source_list=other_source_list),
+    ],
+    holofile=holofile,
+    solve_rotation=True,
 )
+pointing.offsets  # radians, (time, antenna, l and m)
+pointing.rotation  # radians, (time, antenna), north through east
+pointing.misfit  # what is left of the log amplitudes, (time, antenna)
 ```
+
+`solve_rotation` also solves for the roll of the dish, and is off by default. To see
+what the roll does, compare the `misfit` with and without it. It always drops a
+little, as there is one more unknown. A roll mostly moves beams sideways, by more the
+further they are from the middle, so it takes beams on opposite sides of the field to
+tell it from an offset. A beam alone only shows it by its shape, and needs screens of
+order 2. `pointing.rotation_signal` says how much a roll changes the log amplitudes
+that an offset can not.
 
 - `source_list` has to be the one the screens were solved with.
 - The cube has to be of the same footprint and band. It is rotated as it is for linmos.
 - The beam number is found from the measurement set, or set with `beam`.
 - Components where the response is under `min_response`, 0.2 by default, are not used.
-- All antennas are taken to have the beam of the cube, so a dish with a different beam
+  A warning is given if they are bright enough to matter.
+- All antennas are taken to have the beams of the cube, so a dish with a different beam
   looks like one that points away.
-- An offset is NaN where no shift of the beam gives the slope.
+- A dish is NaN if it has no amplitudes in any one of the beams, or no motion within
+  `max_offset_arcmin` gives them.
 
-The offsets are from the mean of the array. All beams of an antenna share its
-pointing, so offsets that differ between beams are something else. Pointing moves
-slowly, so use an interval of ten minutes or more.
+All motions are from the mean of the array. Before believing them:
 
-Use `phase+amplitude` rather than `amplitude`, unless the phases are known to be
-good. In a simulation, phase errors of 0.1 radians left in the data put more than an
-arcminute of error into the offsets when only amplitudes were solved for. The two
-share one interval, so phases that move within it still do harm.
+- **The model has to be complete.** Missing flux does not look the same to every antenna.
+  In a simulation with 90% of the flux in the model, offsets were wrong by half an
+  arcminute or more, which no check here can see.
+- **Solve single beams on their own and compare.** All beams of a dish share its
+  pointing and each sees other sources, so what differs between them is not pointing.
+- **Use `phase+amplitude`**, unless the phases are known to be good. Phase errors left in
+  the data look like a loss of amplitude.
 
 The screens are saved as `*.c<cycle>r<round>-screens.npz` in the `--work-dir`.
 

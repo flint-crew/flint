@@ -851,6 +851,25 @@ def test_flow_antenna_screens(fake_tasks, tmp_path) -> None:
     }
 
 
+def test_flow_screens_when_rounds_end_early(fake_tasks, tmp_path) -> None:
+    """Screens are solved for even if the first cycle stops before its last round"""
+    flow_beam_cublet_image.fn(
+        beam_cublet_options=_options(
+            tmp_path, cycles=2, rounds=4, threshold_floor=1.0, round_gain=0.7
+        ),
+        screen_options=ScreenOptions(antenna_screens=True),
+    )
+    solves = fake_tasks["task_solve_and_subtract_screens"].calls
+    assert solves[0]["output_screens"].name.endswith("c1r2-screens.npz")
+    assert solves[0]["source_list"].name.endswith("to-c1r2-sources.txt")
+    later = [
+        call
+        for call in fake_tasks["task_image_island"].calls
+        if call["name_suffix"].startswith("c2")
+    ]
+    assert later and all(call["screens"] is not None for call in later)
+
+
 def test_flow_no_screens_by_default(fake_tasks, tmp_path) -> None:
     flow_beam_cublet_image.fn(beam_cublet_options=_options(tmp_path, cycles=2))
     assert not fake_tasks["task_solve_and_subtract_screens"].calls

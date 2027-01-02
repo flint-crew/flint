@@ -1,10 +1,10 @@
 """Direction dependent gains held as a smooth screen for each antenna (experimental).
 
-The phase, or log amplitude, of an antenna is a low order polynomial over the beam,
-and is solved for in intervals of time. Only phases are ever applied. Amplitudes are
-saved to be looked at. A model component is given the phase of its own position,
-so there are no facets. Intervals share nothing, so each is a task of its own: it
-predicts the model, solves for the screens, and writes the data less the model.
+The phase, or log amplitude, of an antenna is a low order polynomial over the beam.
+Phases are solved for in short intervals of time, and amplitudes then in long ones
+with those phases held. Only phases are ever applied. Amplitudes are saved to be
+looked at. A model component is given the phase of its own position, so there are no
+facets. Intervals of one kind share nothing, so each is a task of its own.
 
 Visibilities follow ``V_pq = g_p M_pq conj(g_q)`` with ``g = exp(log amplitude +
 i phase)``, which is how DP3 and wsclean read the phases of an h5parm.
@@ -12,7 +12,7 @@ i phase)``, which is how DP3 and wsclean read the phases of an h5parm.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import warnings
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -38,7 +38,9 @@ class ScreenOptions(BaseOptions):
     screen_order: int = 1
     """Order of the polynomial over the beam. 0 is one value everywhere, 1 adds a gradient and 2 a curvature"""
     screen_interval: float = 60.0
-    """Seconds of data each set of screens is solved with"""
+    """Seconds of data each set of phase screens is solved with"""
+    screen_amplitude_interval: float = 600.0
+    """Seconds of data each set of amplitude screens is solved with"""
     screen_iterations: int = 15
     """Most iterations of the solver"""
     screen_prior: float = 1.0
@@ -50,10 +52,15 @@ class ScreenOptions(BaseOptions):
 class AntennaScreens(NamedTuple):
     """The screens of every antenna of a beam"""
 
-    coefficients: NDArray[np.complexfloating]
-    """Log amplitude, and phase in radians as the imaginary part, of shape (time, antenna, term)"""
+    phase: NDArray[np.floating]
+    """Radians, of shape (time, antenna, term). NaN where no solution was found, and no
+    times at all if not solved for"""
     times: NDArray[np.floating]
-    """Centre of each interval, as in the TIME column"""
+    """Centre of each interval of the phases, as in the TIME column"""
+    log_amplitude: NDArray[np.floating]
+    """As the phases, at the times of the amplitudes"""
+    amplitude_times: NDArray[np.floating]
+    """Centre of each interval of the amplitudes"""
     order: int
     """Order of the polynomial"""
     radius: float
@@ -66,30 +73,38 @@ class AntennaScreens(NamedTuple):
     antenna_positions: NDArray[np.floating]
 
     def phases(self, lm: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Phase towards each direction, of shape (time, antenna, direction)"""
+        """Phase towards each direction, of shape (time, antenna, direction), which is 0
+        where no solution was found"""
         basis = screen_basis(lm=lm, order=self.order, radius=self.radius)
-        return self.coefficients.imag @ basis.T
+        return np.nan_to_num(self.phase) @ basis.T
 
-    def amplitude_slopes(self) -> NDArray[np.floating]:
-        """Slope of the log amplitude of each antenna, less the mean of the array, of
-        shape (time, antenna, 2) for a step of ``radius`` in l and m.
-
-        The mean is taken out as errors in the flux of the model look the same to
-        every antenna.
-        """
-        assert self.order > 0, "The screens have no slope"
-        slopes = self.coefficients.real[..., 1:3]
-        return slopes - slopes.mean(axis=1, keepdims=True)
+    def relative_log_amplitude(self) -> NDArray[np.floating]:
+        """The log amplitudes less the mean of the array, which takes out the part of
+        the errors in the flux of the model that all antennas share"""
+        with warnings.catch_warnings():
+            # An interval without any solution stays NaN
+            warnings.simplefilter("ignore", RuntimeWarning)
+            distance = np.abs(
+                self.log_amplitude - np.nanmedian(self.log_amplitude, 1, keepdims=True)
+            )
+            spread = 1.48 * np.nanmedian(distance, axis=1, keepdims=True)
+            # One wild antenna would otherwise move all the others
+            # The first term is left out, as pointing away in any direction lowers it
+            wild = (distance > 5 * spread)[..., 1:].any(axis=-1, keepdims=True)
+            kept = np.where(wild, np.nan, self.log_amplitude)
+            return self.log_amplitude - np.nanmean(kept, axis=1, keepdims=True)
 
     def pointing_offsets(self, dish_diameter: float = 12.0) -> NDArray[np.floating]:
         """The l and m each antenna points away from the mean of the array, in radians,
         of shape (time, antenna, 2).
 
         This takes the beam to be a Gaussian, whose log is a parabola, so moving it adds
-        a slope. ``holography_pointing_offsets`` uses the measured beam instead.
+        a slope. ``find_pointing`` uses the measured beam instead.
         """
+        assert self.order > 0, "The screens have no slope"
         fwhm = 1.09 * 299792458.0 / self.frequency / dish_diameter
-        return self.amplitude_slopes() / self.radius * fwhm**2 / (4 * np.log(2))
+        slopes = self.relative_log_amplitude()[..., 1:3] / self.radius
+        return slopes * fwhm**2 / (4 * np.log(2))
 
     def save(self, output: Path) -> Path:
         """Write the screens to a ``.npz`` file"""
@@ -198,91 +213,128 @@ def predict_terms(
     )
 
 
+class Visibilities(NamedTuple):
+    """Stokes I of a stretch of time, and what is needed to predict it"""
+
+    stokes_i: NDArray[np.complexfloating]
+    weights: NDArray[np.floating]
+    """0 where the data are not to be solved with"""
+    uvw: NDArray[np.floating]
+    ant1: NDArray[np.integer]
+    ant2: NDArray[np.integer]
+
+
+class SkyModel(NamedTuple):
+    """The components, and the terms of the screen at each"""
+
+    sky: SkyComponents
+    basis: NDArray[np.floating]
+    frequency: NDArray[np.floating]
+
+    def predict(self, vis: Visibilities, coefficients: NDArray) -> NDArray:
+        """``predict_terms`` of the baselines of ``vis``"""
+        return predict_terms(
+            uvw=vis.uvw,
+            frequency=self.frequency,
+            sky=self.sky,
+            basis=self.basis,
+            coefficients=coefficients,
+            ant1=vis.ant1,
+            ant2=vis.ant2,
+        )
+
+
 def solve_screens(
-    data: NDArray,
-    weights: NDArray,
-    predict: Callable[[NDArray], NDArray],
-    ant1: NDArray,
-    ant2: NDArray,
+    blocks: list[Visibilities],
+    model: SkyModel,
+    factor: complex,
     num_antennas: int,
-    num_terms: int,
-    screen_model: str = "phase",
+    held: list[NDArray] | None = None,
     iterations: int = 15,
     prior: float = 1.0,
     tolerance: float = 1e-4,
-) -> tuple[NDArray[np.complexfloating], NDArray[np.complexfloating]]:
-    """Fit the screens of all antennas together, with the whole model, to one interval
-    of Stokes I. Gives the (antenna, term) coefficients, and the model seen through them.
+) -> NDArray[np.floating]:
+    """Fit one set of (antenna, term) screens, for all antennas together, to all blocks.
 
-    ``data`` and ``weights`` are (row, channel), and ``predict`` is ``predict_terms`` of
-    the coefficients. A visibility only depends on the two antennas of its baseline, so
-    the normal equations of this Gauss-Newton fit are sums of small blocks.
+    ``factor`` is what a screen does to the log of a gain: 1j for a phase, and 1 for a
+    log amplitude. ``held`` is a log gain for each block that is already known. A
+    visibility only depends on the two antennas of its baseline, so the normal
+    equations of this Gauss-Newton fit are sums of small matrices, and no more than one
+    block has to be predicted at a time.
+
+    An antenna without data, or that does not settle, is NaN. All are if many do not.
     """
-    # What a log amplitude and a phase each do to the log of a gain
-    factors = np.array(
-        {"phase": [1j], "amplitude": [1.0], "phase+amplitude": [1.0, 1j]}[screen_model]
-    )
-    num_unknowns = len(factors) * num_terms
-    coefficients = np.zeros((num_antennas, num_terms), dtype=np.complex128)
-    # Autocorrelations know nothing of the phase, and hold the noise of the receiver
-    weights = np.where((ant1 != ant2)[:, None], weights, 0.0)
-    used = weights > 0
+    num_terms = model.basis.shape[1]
+    coefficients = np.zeros((num_antennas, num_terms))
+    held = held or [coefficients] * len(blocks)
 
-    def residual_of(trial: NDArray) -> tuple[NDArray, NDArray]:
-        terms = predict(trial)
-        return terms, np.where(used, data - terms[..., 0], 0.0)
+    data_of_antenna = np.zeros(num_antennas)
+    for vis in blocks:
+        used = (vis.weights > 0).sum(axis=1)
+        np.add.at(data_of_antenna, vis.ant1, used)
+        np.add.at(data_of_antenna, vis.ant2, used)
+    if not data_of_antenna.any():
+        return np.full_like(coefficients, np.nan)
 
-    def cost_of(residual: NDArray, trial: NDArray) -> float:
-        chi = float(np.sum(weights * np.abs(residual) ** 2)) / variance
-        return chi + float(np.sum(np.abs(trial) ** 2)) / prior**2
+    def evaluate(trial: NDArray) -> tuple[float, NDArray, NDArray]:
+        """Chi-squared, and the normal equations, before they are scaled by the noise"""
+        chi = 0.0
+        matrix = np.zeros((num_antennas, num_antennas, num_terms, num_terms))
+        vector = np.zeros((num_antennas, num_terms))
+        for vis, known in zip(blocks, held, strict=True):
+            terms = model.predict(vis, factor * trial + known)
+            residual = np.where(vis.weights > 0, vis.stokes_i - terms[..., 0], 0.0)
+            chi += float(np.sum(vis.weights * np.abs(residual) ** 2))
+            # How each visibility changes with the screens of its two antennas
+            sides = ((vis.ant1, factor), (vis.ant2, np.conj(factor)))
+            for antenna, change in sides:
+                weighted = vis.weights[..., None] * np.conj(change * terms)
+                np.add.at(
+                    vector, antenna, np.einsum("rcj,rc->rj", weighted, residual).real
+                )
+                for other, other_change in sides:
+                    product = (weighted.mT @ terms) * other_change
+                    np.add.at(matrix, (antenna, other), product.real)
+        return chi, matrix, vector
 
-    terms, residual = residual_of(coefficients)
-    if not used.any():
-        return coefficients, terms[..., 0]
-
+    size = num_antennas * num_terms
+    chi, matrix, vector = evaluate(coefficients)
+    moving = np.zeros(num_antennas)
     for _ in range(iterations):
         # Weights are only right relative to each other, so scale by the scatter seen
-        variance = float(np.sum(weights * np.abs(residual) ** 2)) / (2 * used.sum())
+        variance = chi / data_of_antenna.sum()
         if variance == 0:
             break
 
-        scale = weights / variance
-        # How each visibility changes with the unknowns of its two antennas
-        slopes = [
-            (terms[..., None, :] * factor[:, None]).reshape(*used.shape, num_unknowns)
-            for factor in (factors, factors.conj())
-        ]
-        matrix = np.zeros((num_antennas, num_antennas, num_unknowns, num_unknowns))
-        vector = np.zeros((num_antennas, num_unknowns))
-        for antenna, slope in zip((ant1, ant2), slopes, strict=True):
-            weighted = scale[..., None] * slope.conj()
-            np.add.at(vector, antenna, np.einsum("rcj,rc->rj", weighted, residual).real)
-            for other, other_slope in zip((ant1, ant2), slopes, strict=True):
-                np.add.at(matrix, (antenna, other), (weighted.mT @ other_slope).real)
-
-        size = num_antennas * num_unknowns
-        normal = matrix.transpose(0, 2, 1, 3).reshape(size, size)
+        normal = matrix.transpose(0, 2, 1, 3).reshape(size, size) / variance
         # Also fixes the phase common to all antennas, which no baseline sees
         normal[np.diag_indices(size)] += 1 / prior**2
-        split = (-1, len(factors), num_terms)
-        current = (coefficients[:, None] * factors[:, None].conj()).real
-        step = np.linalg.solve(normal, vector.ravel() - current.ravel() / prior**2)
-        step = (step.reshape(split) * factors[:, None]).sum(axis=1)
+        step = np.linalg.solve(
+            normal, (vector / variance - coefficients / prior**2).ravel()
+        ).reshape(coefficients.shape)
+        moving = np.abs(step).max(axis=1)
+        if moving.max() < tolerance:
+            coefficients = coefficients + step
+            break
 
-        cost = cost_of(residual, coefficients)
+        cost = chi / variance + np.sum(coefficients**2) / prior**2
         for _ in range(6):
             trial = coefficients + step
-            trial_terms, trial_residual = residual_of(trial)
-            if cost_of(trial_residual, trial) < cost:
+            trial_chi, trial_matrix, trial_vector = evaluate(trial)
+            if trial_chi / variance + np.sum(trial**2) / prior**2 < cost:
                 break
             step = step / 2
         else:
             break
-        coefficients, terms, residual = trial, trial_terms, trial_residual
-        if np.abs(step).max() < tolerance:
-            break
+        coefficients, chi, matrix, vector = trial, trial_chi, trial_matrix, trial_vector
 
-    return coefficients, terms[..., 0]
+    # The gain of one antenna that only holds noise drifts on without end, which the
+    # others do not mind. If many are on the move the fit is lost
+    lost = moving > 100 * tolerance
+    if lost.mean() > 0.25:
+        return np.full_like(coefficients, np.nan)
+    coefficients[lost | (data_of_antenna == 0)] = np.nan
+    return coefficients
 
 
 def load_sky_components(
@@ -304,67 +356,113 @@ def load_sky_components(
     )
 
 
-def solve_and_subtract_block(
+FEEDS = [0, -1]  # XX and YY
+
+
+def select_visibilities(
     data: NDArray,
     flag: NDArray,
+    flag_row: NDArray,
     weight: NDArray,
     uvw: NDArray,
     ant1: NDArray,
     ant2: NDArray,
     frequency: NDArray,
-    sky: SkyComponents,
-    basis: NDArray,
+    uvlambda_min: float,
+) -> Visibilities:
+    """Stokes I, and the weight of what is fit to be solved with"""
+    weight = weight[:, FEEDS].mean(axis=1)
+    usable = ~flag[..., FEEDS].any(axis=-1)
+    usable &= np.isfinite(data[..., FEEDS]).all(axis=-1)
+    # Autocorrelations know nothing of the phase, and hold the noise of the receiver
+    rows = (ant1 != ant2) & ~flag_row & np.isfinite(weight) & np.isfinite(uvw).all(1)
+    uvw = np.where(np.isfinite(uvw), uvw, 0.0)
+    uvlambda = np.linalg.norm(uvw, axis=1)[:, None] * frequency / 299792458.0
+    usable &= rows[:, None] & (uvlambda >= uvlambda_min)
+    return Visibilities(
+        stokes_i=np.where(usable, data[..., FEEDS].mean(axis=-1), 0),
+        weights=np.where(usable, weight[:, None], 0.0),
+        uvw=uvw,
+        ant1=ant1,
+        ant2=ant2,
+    )
+
+
+def solve_phases_and_subtract(
+    columns: tuple[NDArray, ...],
+    model: SkyModel,
     num_antennas: int,
     options: ScreenOptions,
 ) -> tuple[NDArray, NDArray]:
-    """One interval: the data less the model with its phases, and the coefficients found"""
-    feeds = [0, -1]  # XX and YY
-    unusable = flag[..., feeds].any(axis=-1) | ~np.isfinite(data[..., feeds]).all(-1)
-    stokes_i = np.where(unusable, 0, data[..., feeds].mean(axis=-1))
-    uvlambda = np.linalg.norm(uvw, axis=1)[:, None] * frequency / 299792458.0
-    usable = ~unusable & (uvlambda >= options.screen_uvlambda_min)
-    weights = np.where(usable, weight[:, feeds].mean(axis=1)[:, None], 0.0)
+    """One interval of phases: the data less the model with the phases, and the phases.
 
-    def predict(trial: NDArray) -> NDArray:
-        return predict_terms(
-            uvw=uvw,
-            frequency=frequency,
-            sky=sky,
-            basis=basis,
-            coefficients=trial,
-            ant1=ant1,
-            ant2=ant2,
+    Where no phases are found, or none are asked for, the model is subtracted as it is.
+    """
+    vis = select_visibilities(*columns, model.frequency, options.screen_uvlambda_min)
+    phase = np.zeros((num_antennas, model.basis.shape[1]))
+    if "phase" in options.screen_model:
+        phase = solve_screens(
+            blocks=[vis],
+            model=model,
+            factor=1j,
+            num_antennas=num_antennas,
+            iterations=options.screen_iterations,
+            prior=options.screen_prior,
         )
+    data = columns[0]
+    residual = data.copy()
+    residual[..., FEEDS] -= model.predict(vis, 1j * np.nan_to_num(phase))[..., :1]
+    return residual.astype(data.dtype), phase
 
-    coefficients, model = solve_screens(
-        data=stokes_i,
-        weights=weights,
-        predict=predict,
-        ant1=ant1,
-        ant2=ant2,
+
+def solve_amplitudes(
+    blocks: list[tuple[NDArray, ...]],
+    phases: list[NDArray],
+    model: SkyModel,
+    num_antennas: int,
+    options: ScreenOptions,
+) -> NDArray:
+    """One interval of amplitudes, from the blocks of data and phases within it"""
+    selected = []
+    for columns, phase in zip(blocks, phases, strict=True):
+        vis = select_visibilities(
+            *columns, model.frequency, options.screen_uvlambda_min
+        )
+        # Phases that are not known would look like a loss of amplitude
+        known = np.isfinite(phase).all(axis=1)
+        weights = vis.weights * (known[vis.ant1] & known[vis.ant2])[:, None]
+        selected.append(vis._replace(weights=weights))
+
+    log_amplitude = solve_screens(
+        blocks=selected,
+        model=model,
+        factor=1.0,
         num_antennas=num_antennas,
-        num_terms=basis.shape[1],
-        screen_model=options.screen_model,
+        held=[1j * np.nan_to_num(phase) for phase in phases],
         iterations=options.screen_iterations,
         prior=options.screen_prior,
     )
-    if options.screen_model != "phase":
-        model = predict(1j * coefficients.imag)[..., 0]
-    residual = data.copy()
-    residual[..., feeds] -= model[..., None]
-    return residual.astype(data.dtype), coefficients
+    # Calibrated data this far out is of an antenna that does not see the sky
+    log_amplitude[np.abs(log_amplitude[:, 0]) > np.log(2)] = np.nan
+    return log_amplitude
 
 
-def interval_chunks(times: NDArray, interval: float) -> tuple[int, ...]:
-    """Rows in each interval of ``interval`` seconds. Rows have to be in order of time"""
+def split_times(times: NDArray, interval: float) -> tuple[tuple[int, ...], NDArray]:
+    """How many of ``times`` are in each interval of ``interval`` seconds, and the centre
+    of each. They have to be in order."""
     if np.any(np.diff(times) < 0):
         msg = "The rows of the measurement set are not in order of time"
         raise ValueError(msg)
     # The margin keeps an integration on the edge from rounding into the one before
-    _, counts = np.unique(
+    slots, counts = np.unique(
         np.floor((times - times[0]) / interval + 1e-6), return_counts=True
     )
-    return tuple(int(count) for count in counts)
+    # From the slot and not from the data in it, as solutions are looked up by the
+    # nearest time. The first time is the middle of an integration, not its start
+    gaps = np.diff(np.unique(times))
+    integration = min(gaps.min(), interval) if len(gaps) else interval
+    centres = times[0] + (slots + 0.5) * interval - integration / 2
+    return tuple(int(count) for count in counts), centres
 
 
 def solve_and_subtract_screens(
@@ -388,6 +486,14 @@ def solve_and_subtract_screens(
 
     if output_column == ms.column:
         msg = f"{output_column=} is the column that is read"
+        raise ValueError(msg)
+    with_phase = "phase" in screen_options.screen_model
+    with_amplitude = "amplitude" in screen_options.screen_model
+    if (
+        with_amplitude
+        and screen_options.screen_amplitude_interval < screen_options.screen_interval
+    ):
+        msg = "The interval of the amplitudes is shorter than that of the phases"
         raise ValueError(msg)
 
     with table(str(ms.path), ack=False, readonly=False) as tab:
@@ -415,36 +521,54 @@ def solve_and_subtract_screens(
     radius = max(float(np.linalg.norm(sky.lm, axis=1).max()), 1e-4)
     basis = screen_basis(lm=sky.lm, order=screen_options.screen_order, radius=radius)
 
-    chunks = interval_chunks(times=times, interval=screen_options.screen_interval)
+    chunks, block_times = split_times(times, interval=screen_options.screen_interval)
     logger.info(
         f"Solving {len(chunks)} intervals with {len(sky.lm)} components and {basis.shape[1]} screen terms"
     )
+    # Measured at about 25 ns for each component of a visibility, and about 6 passes
+    passes = 6 * (with_phase + with_amplitude) + 1
+    hours = 25e-9 * len(times) * len(frequency) * len(sky.lm) * passes / 3600
+    logger.info(f"Expecting this to take in the order of {hours:.1f} core hours")
     (dataset,) = xds_from_ms(
         str(ms.path),
-        columns=[ms.column, "FLAG", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2"],
+        columns=[
+            ms.column,
+            *("FLAG", "FLAG_ROW", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2"),
+        ],
         chunks={"row": chunks},
     )
     columns = [dataset[ms.column].data, dataset.FLAG.data]
     columns = [column.rechunk({1: -1, 2: -1}).to_delayed() for column in columns]
     columns += [
         dataset[name].data.to_delayed()
-        for name in ("WEIGHT", "UVW", "ANTENNA1", "ANTENNA2")
+        for name in ("FLAG_ROW", "WEIGHT", "UVW", "ANTENNA1", "ANTENNA2")
     ]
-    columns = [blocks.ravel() for blocks in columns]
+    blocks = list(zip(*(column.ravel() for column in columns), strict=True))
 
-    solve_block = dask.delayed(solve_and_subtract_block, nout=2)
-    shared_sky = dask.delayed(sky, traverse=False)
+    shared = {
+        "model": dask.delayed(
+            SkyModel(sky=sky, basis=basis, frequency=frequency), traverse=False
+        ),
+        "num_antennas": len(antenna_names),
+        "options": screen_options,
+    }
     solved = [
-        solve_block(
-            *block,
-            frequency=frequency,
-            sky=shared_sky,
-            basis=basis,
-            num_antennas=len(antenna_names),
-            options=screen_options,
-        )
-        for block in zip(*columns, strict=True)
+        dask.delayed(solve_phases_and_subtract, nout=2)(block, **shared)
+        for block in blocks
     ]
+    phases = [phase for _, phase in solved]
+    amplitudes, amplitude_times = [], np.array([])
+    if with_amplitude:
+        counts, amplitude_times = split_times(
+            block_times, interval=screen_options.screen_amplitude_interval
+        )
+        edges = np.cumsum([0, *counts])
+        amplitudes = [
+            dask.delayed(solve_amplitudes)(
+                blocks[start:stop], phases[start:stop], **shared
+            )
+            for start, stop in zip(edges[:-1], edges[1:], strict=True)
+        ]
     data = dataset[ms.column]
     residual = da.concatenate(
         [
@@ -464,21 +588,18 @@ def solve_and_subtract_screens(
         for variable in write.data_vars.values()
     ]
     assert written, "Nothing would be written"
-    work = [written, [coefficients for _, coefficients in solved]]
+    work = [written, phases, amplitudes]
     if dask_client is not None:
-        _, found = dask_client.gather(dask_client.compute(work))
+        _, phases, amplitudes = dask_client.gather(dask_client.compute(work))
     else:
-        _, found = dask.compute(*work)
+        _, phases, amplitudes = dask.compute(*work)
 
-    edges = np.cumsum([0, *chunks])
+    shape = (-1, len(antenna_names), basis.shape[1])
     screens = AntennaScreens(
-        coefficients=np.stack(found),
-        times=np.array(
-            [
-                times[start:stop].min() / 2 + times[start:stop].max() / 2
-                for start, stop in zip(edges[:-1], edges[1:], strict=True)
-            ]
-        ),
+        phase=np.reshape(phases if with_phase else [], shape),
+        times=block_times if with_phase else np.array([]),
+        log_amplitude=np.reshape(amplitudes, shape),
+        amplitude_times=amplitude_times,
         order=screen_options.screen_order,
         radius=radius,
         phase_centre=phase_centre,
@@ -486,6 +607,15 @@ def solve_and_subtract_screens(
         antenna_names=antenna_names,
         antenna_positions=antenna_positions,
     )
+    for name, values in (
+        ("phases", screens.phase),
+        ("amplitudes", screens.log_amplitude),
+    ):
+        missing = np.isnan(values).any(axis=-1)
+        if missing.any():
+            logger.warning(
+                f"No {name} found for {missing.all(axis=1).sum()} of {len(missing)} intervals, and {missing.mean():.1%} of antennas and intervals"
+            )
     return ms.with_options(column=output_column), screens.save(output=output_screens)
 
 

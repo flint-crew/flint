@@ -1,8 +1,15 @@
-"""Turn the amplitude screens of a beam into pointing offsets with its measured response"""
+"""Turn the amplitude screens of beams into the motion of each dish, with the response of
+the beams measured by holography.
+
+A dish that points away, or is rolled about its axis, moves all of its beams as one
+solid pattern. Rolled, a beam far from the axis is mostly moved sideways, and is turned
+about its own centre by the same angle.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,6 +21,33 @@ from flint.logging import logger
 from flint.misc.holo import BeamResponse, load_beam_response
 from flint.ms import MS, get_freqs_from_ms, get_pol_axis_as_rad
 from flint.sky_model import get_beam_number
+
+
+class SolvedBeam(NamedTuple):
+    """The screens of a beam, and what they were solved with"""
+
+    screens: AntennaScreens
+    ms: MS
+    source_list: Path
+    beam: int | None = None
+    """Beam of the holography. Found from the measurement set if None"""
+
+
+class DishPointing(NamedTuple):
+    """How each dish is moved from the mean of the array. NaN where not found"""
+
+    times: NDArray[np.floating]
+    offsets: NDArray[np.floating]
+    """The l and m the dish points away by at the centre of the beams, in radians, of
+    shape (time, antenna, 2)"""
+    rotation: NDArray[np.floating]
+    """Roll of the dish from north through east, in radians, of shape (time, antenna)"""
+    misfit: NDArray[np.floating]
+    """Typical log amplitude of a source that the motion does not explain, of shape
+    (time, antenna)"""
+    rotation_signal: float
+    """The log amplitude that a roll of one radian adds and no offset can imitate. The
+    noise in the amplitudes over this is the noise in the rotation"""
 
 
 class LogBeam:
@@ -58,103 +92,206 @@ class LogBeam:
         return map_coordinates(self.lowest, self._pixels(lm), order=1, cval=0.0)
 
 
-def match_slopes(
-    log_beam: LogBeam,
-    lm: NDArray,
-    fitter: NDArray,
-    slopes: NDArray,
-    iterations: int = 20,
-) -> NDArray[np.floating]:
-    """Find how far the beam has to move to give each of the (case, 2) ``slopes``.
+def local_axes(radec: NDArray) -> NDArray[np.floating]:
+    """Unit vectors to the east, to the north and out towards a position"""
+    ra, dec = radec
+    return np.array(
+        [
+            [-np.sin(ra), np.cos(ra), 0.0],
+            [-np.sin(dec) * np.cos(ra), -np.sin(dec) * np.sin(ra), np.cos(dec)],
+            [np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)],
+        ]
+    )
 
-    ``fitter`` gives the slopes of the screen that best fits a log amplitude at each
-    source. The beam goes through the same fit that the data did, so that it does not
-    matter that a plane is not quite what a moved beam looks like. A case that is not
-    matched is NaN.
-    """
-    still = log_beam(lm)
 
-    def slopes_of(offsets: NDArray) -> NDArray:
+def motion_of_beam(beam_axes: NDArray, dish_axes: NDArray) -> NDArray[np.floating]:
+    """How a beam moves with its dish: a matrix from the offset and roll of the dish to
+    the l, m and roll of the beam"""
+    dish_east, dish_north, dish_out = dish_axes
+    east, north, out = beam_axes
+    # A small turn of the sphere about each of these is one unit of each unknown
+    turns = [dish_north, -dish_east, -dish_out]
+    return np.array(
+        [[east @ np.cross(t, out), north @ np.cross(t, out), -t @ out] for t in turns]
+    ).T
+
+
+class BeamFit:
+    """Compares the screens of one beam with what moving the beam does to them"""
+
+    def __init__(
+        self, solved: SolvedBeam, holofile: Path, axes: NDArray, min_response: float
+    ) -> None:
+        screens, ms = solved.screens, solved.ms
+        frequency = get_freqs_from_ms(ms=ms)
+        beam = get_beam_number(ms.path) if solved.beam is None else solved.beam
+        self.log_beam = LogBeam(
+            response=load_beam_response(holofile=holofile, beam=beam),
+            frequency=frequency,
+            alpha=compute_pb_rotation_alpha(pol_axis=get_pol_axis_as_rad(ms=ms)),
+        )
+        self.motion = motion_of_beam(local_axes(screens.phase_centre), axes)
+
+        sky = load_sky_components(solved.source_list, screens.phase_centre, frequency)
+        flux = np.abs(sky.spectrum.mean(axis=1))
+        used = self.log_beam.lowest_response(sky.lm) >= min_response
+        logger.info(f"Beam {beam}: using {used.sum()} of {len(used)} components")
+        unused = np.sum(flux[~used] ** 2) / np.sum(flux**2)
+        if unused > 0.01:
+            logger.warning(
+                f"Beam {beam}: components under {min_response=} hold {unused:.0%} of the weight of the solve, and may bias the pointing"
+            )
+        self.lm, self.flux = sky.lm[used], flux[used]
+
+        # The solver is moved by a source as the square of its flux. The beam goes
+        # through the same fit as the data, as a moved beam is not quite a polynomial.
+        # A change common to all sources says nothing of a motion, so is taken out
+        terms = screen_basis(self.lm, order=screens.order, radius=screens.radius)[:, 1:]
+        terms = terms - np.average(terms, axis=0, weights=self.flux**2)
+        fit = self.flux[:, None] * terms
+        if np.linalg.matrix_rank(fit) < fit.shape[1]:
+            msg = f"Beam {beam} has too few components to fit a screen to"
+            raise ValueError(msg)
+        self.rotated, self.scale = np.linalg.qr(fit)
+        self.still = self.log_beam(self.lm)
+
+    def measured(self, log_amplitude: NDArray) -> NDArray[np.floating]:
+        """Screens of shape (case, term), so that each value has the same noise"""
+        return log_amplitude[:, 1:] @ self.scale.T
+
+    def expected(self, motion: NDArray) -> NDArray[np.floating]:
+        """What ``measured`` is for each (case, unknown) motion of the dish"""
+        moved = motion @ self.motion[:, : motion.shape[1]].T
+        east, north = np.moveaxis(self.lm - moved[:, None, :2], -1, 0)
+        cos, sin = np.cos(moved[:, 2:]), np.sin(moved[:, 2:])
+        # Where each source is in a beam that was rolled from north through east
+        lm = np.stack([east * cos - north * sin, east * sin + north * cos], axis=-1)
         # Half, as an antenna gives the voltage and the holography is of power
-        moved = log_beam(lm - offsets[:, None])
-        return (moved - still) / 2 @ fitter.T
+        change = (self.log_beam(lm) - self.still) / 2
+        return change * self.flux @ self.rotated
 
-    nudge = np.deg2rad(0.1 / 60)
-    offsets = np.zeros_like(slopes)
-    missed = slopes - slopes_of(offsets)
-    for _ in range(iterations):
-        change = np.stack(
+
+def find_pointing(
+    beams: list[SolvedBeam],
+    holofile: Path,
+    solve_rotation: bool = False,
+    min_response: float = 0.2,
+    max_offset_arcmin: float = 10.0,
+    iterations: int = 20,
+) -> DishPointing:
+    """Find the one motion of each dish that best gives the amplitude screens of all
+    ``beams``, which have to be of the same observation.
+
+    The holography is of the whole array, so all antennas are taken to have its beams.
+
+    Args:
+        beams (list[SolvedBeam]): The beams, with amplitude screens of order 1 or more
+        holofile (Path): Holography cube of the same footprint and band
+        solve_rotation (bool, optional): Solve for the roll of each dish as well. Defaults to False.
+        min_response (float, optional): Sources where any channel has less response are not used. Defaults to 0.2.
+        max_offset_arcmin (float, optional): An antenna that seems to point further away is taken as not solved. Defaults to 10.0.
+        iterations (int, optional): Most steps of the fit. Defaults to 20.
+
+    Returns:
+        DishPointing: The motion of each dish in each interval of the amplitudes
+    """
+    first = beams[0].screens
+    for solved in beams:
+        screens = solved.screens
+        if screens.order < 1 or not len(screens.amplitude_times):
+            msg = f"The screens of {solved.ms.path} hold no slope in amplitude"
+            raise ValueError(msg)
+        if not (
+            np.array_equal(screens.antenna_names, first.antenna_names)
+            and len(screens.amplitude_times) == len(first.amplitude_times)
+            and np.allclose(screens.amplitude_times, first.amplitude_times, atol=5)
+        ):
+            msg = "The beams do not share their antennas and intervals"
+            raise ValueError(msg)
+    num_unknowns = 3 if solve_rotation else 2
+    if (
+        sum(solved.screens.log_amplitude.shape[2] - 1 for solved in beams)
+        < num_unknowns
+    ):
+        msg = "A roll needs more than one beam, or screens of order 2"
+        raise ValueError(msg)
+
+    centres = np.array([local_axes(solved.screens.phase_centre)[2] for solved in beams])
+    x, y, z = centres.mean(axis=0)
+    axes = local_axes(np.array([np.arctan2(y, x), np.arctan2(z, np.hypot(x, y))]))
+    fits = [
+        BeamFit(solved, holofile=holofile, axes=axes, min_response=min_response)
+        for solved in beams
+    ]
+
+    # A dish has to be there in every beam, so that all are from the mean of the same
+    known = np.all(
+        [np.isfinite(b.screens.log_amplitude).all(axis=-1) for b in beams], axis=0
+    )
+    measured = []
+    for solved, fit in zip(beams, fits, strict=True):
+        screens = solved.screens
+        kept = np.where(known[..., None], screens.log_amplitude, np.nan)
+        relative = screens._replace(log_amplitude=kept).relative_log_amplitude()
+        measured.append(fit.measured(relative[known]))
+    target = np.concatenate(measured, axis=1)
+
+    def expected(motion: NDArray) -> NDArray:
+        return np.concatenate([fit.expected(motion) for fit in fits], axis=1)
+
+    nudges = np.array([np.deg2rad(0.1 / 60)] * 2 + [np.deg2rad(0.1)])[:num_unknowns]
+    limits = np.array([np.deg2rad(max_offset_arcmin / 60)] * 2 + [np.deg2rad(10)])
+    limits = limits[:num_unknowns]
+
+    def slopes(motion: NDArray) -> NDArray:
+        """How ``expected`` changes, of shape (case, value, unknown)"""
+        return np.stack(
             [
-                (slopes_of(offsets + nudge * axis) - slopes_of(offsets - nudge * axis))
-                / (2 * nudge)
-                for axis in np.eye(2)
+                (expected(motion + nudge) - expected(motion - nudge)) / 2 / nudge.sum()
+                for nudge in np.diag(nudges)
             ],
             axis=-1,
         )
-        step = np.linalg.solve(change, missed[..., None])[..., 0]
-        offsets = offsets + step
-        missed = slopes - slopes_of(offsets)
-        if np.abs(step).max() < np.deg2rad(0.01 / 3600):
+
+    # Turns the flux weighted values back to a log amplitude
+    total_flux = np.linalg.norm(np.concatenate([fit.flux for fit in fits]))
+
+    motion = np.zeros((len(target), num_unknowns))
+    for _ in range(iterations):
+        change = np.linalg.pinv(slopes(motion))
+        step = (change @ (target - expected(motion))[..., None])[..., 0]
+        before, motion = motion, np.clip(motion + step, -limits, limits)
+        if np.all(np.abs(motion - before) < 1e-3 * nudges):
             break
+    found = (np.abs(motion) < limits).all(axis=1)
+    found &= (np.abs(motion - before) < 0.1 * nudges).all(axis=1)
+    if not found.all():
+        logger.warning(f"No motion gives the screens in {(~found).sum()} cases")
 
-    matched = np.abs(missed).max(axis=-1) < 1e-5
-    if not matched.all():
-        logger.warning(f"No pointing gives the screen in {np.sum(~matched)} cases")
-    return np.where(matched[:, None], offsets, np.nan)
+    rotation_signal = 0.0
+    if solve_rotation:
+        still = slopes(np.zeros((1, 3)))[0]
+        offset_only = still[:, :2] @ np.linalg.pinv(still[:, :2])
+        imitated = offset_only @ still[:, 2]
+        rotation_signal = float(np.linalg.norm(still[:, 2] - imitated) / total_flux)
+        logger.info(
+            f"A roll of 1 degree changes the log amplitudes by {np.deg2rad(rotation_signal):.2g} beyond what an offset can"
+        )
 
+    misfit = np.linalg.norm(target - expected(motion), axis=1) / total_flux
 
-def holography_pointing_offsets(
-    screens: AntennaScreens,
-    ms: MS,
-    source_list: Path,
-    holofile: Path,
-    beam: int | None = None,
-    min_response: float = 0.2,
-) -> NDArray[np.floating]:
-    """The l and m each antenna points away from the mean of the array, in radians, of
-    shape (time, antenna, 2), from the response of the beam measured by holography.
+    def unpack(values: NDArray) -> NDArray:
+        """Back to (time, antenna), with NaN where there is no solution"""
+        full = np.full((*known.shape, *values.shape[1:]), np.nan)
+        values = values.copy()
+        values[~found] = np.nan
+        full[known] = values
+        return full
 
-    The holography is of the whole array, so antennas are taken to have the same beam.
-
-    Args:
-        screens (AntennaScreens): Screens with amplitudes, of order 1 or more
-        ms (MS): The measurement set they were solved with
-        source_list (Path): The components they were solved with
-        holofile (Path): Holography cube of the same footprint and band
-        beam (int | None, optional): Beam of the cube. Found from the measurement set if None. Defaults to None.
-        min_response (float, optional): Sources where any channel has less response are not used. Defaults to 0.2.
-
-    Returns:
-        NDArray: The offsets, NaN where no pointing gives the screen
-    """
-    if screens.order < 1 or not np.any(screens.coefficients.real):
-        msg = "The screens hold no slope in amplitude to find a pointing from"
-        raise ValueError(msg)
-
-    frequency = get_freqs_from_ms(ms=ms)
-    beam = get_beam_number(ms_path=ms.path) if beam is None else beam
-    log_beam = LogBeam(
-        response=load_beam_response(holofile=holofile, beam=beam),
-        frequency=frequency,
-        alpha=compute_pb_rotation_alpha(pol_axis=get_pol_axis_as_rad(ms=ms)),
+    return DishPointing(
+        times=first.amplitude_times,
+        offsets=unpack(motion[:, :2]),
+        rotation=unpack(motion[:, 2] if solve_rotation else np.zeros(len(motion))),
+        misfit=unpack(misfit),
+        rotation_signal=rotation_signal,
     )
-
-    sky = load_sky_components(
-        source_list=source_list, phase_centre=screens.phase_centre, frequency=frequency
-    )
-    used = log_beam.lowest_response(sky.lm) >= min_response
-    logger.info(f"Using {used.sum()} of {len(used)} components of {source_list}")
-    lm = sky.lm[used]
-    # The solver is moved by a source as the square of its flux
-    flux = np.abs(sky.spectrum[used].mean(axis=1))[:, None]
-    weighted = flux * screen_basis(lm=lm, order=screens.order, radius=screens.radius)
-    if np.linalg.matrix_rank(weighted) < weighted.shape[1]:
-        msg = f"Too few components have a response over {min_response=} to fit a screen"
-        raise ValueError(msg)
-    fitter = (np.linalg.pinv(weighted) * flux.T)[1:3]
-
-    slopes = screens.amplitude_slopes()
-    offsets = match_slopes(
-        log_beam=log_beam, lm=lm, fitter=fitter, slopes=slopes.reshape(-1, 2)
-    )
-    return offsets.reshape(slopes.shape)

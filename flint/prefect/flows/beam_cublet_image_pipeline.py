@@ -482,6 +482,23 @@ def image_beam_cublets(
     fits_mask: Any = None
     mfs_wsclean_options: dict[str, Any] = {}
     subtractions = 0
+    source_tag = ""
+
+    def subtract_with_screens() -> tuple[MS, Path | None]:
+        """Solve with every component so far, and subtract them from the data as given"""
+        solved_ms, solved_screens = task_solve_and_subtract_screens.submit(
+            ms=ms,
+            source_list=source_list,
+            output_column=residual_columns[subtractions % 2],
+            output_screens=work_dir / f"{ms.path.stem}.{source_tag}-screens.npz",
+            screen_options=screen_options,
+            # An earlier subtraction may still be writing to the measurement set
+            wait_for=[round_ms],
+        ).result()
+        # Amplitudes alone leave nothing to correct the islands with
+        return solved_ms, (
+            solved_screens if "phase" in screen_options.screen_model else None
+        )
 
     for cycle in range(1, beam_cublet_options.cycles + 1):
         cycle_dir = work_dir / f"cycle{cycle}"
@@ -607,6 +624,7 @@ def image_beam_cublets(
                 output=work_dir / f"{ms.path.stem}.to-{round_tag}-sources.txt",
                 earlier_source_list=source_list,
             ).result()
+            source_tag = round_tag
 
             # What is left of each island decides whether a later round images it
             imaged = {
@@ -615,21 +633,15 @@ def image_beam_cublets(
             }
             regions = [imaged.get(region.idx, region) for region in regions]
 
-            # The gains absorb flux the model lacks, so wait for the first cycle to end.
             # New gains change what every component takes away, so the whole model is
             # subtracted again from the data
-            if screen_options.antenna_screens and (cycle > 1 or round_number == rounds):
-                round_ms, solved_screens = task_solve_and_subtract_screens.submit(
-                    ms=ms,
-                    source_list=source_list,
-                    output_column=residual_columns[subtractions % 2],
-                    output_screens=work_dir / f"{ms.path.stem}.{round_tag}-screens.npz",
-                    screen_options=screen_options,
-                ).result()
-                # Amplitudes alone leave nothing to correct the islands with
-                if "phase" in screen_options.screen_model:
-                    screens = solved_screens
+            if screen_options.antenna_screens and cycle > 1:
+                round_ms, screens = subtract_with_screens()
                 subtractions += 1
+                continue
+
+            if screen_options.antenna_screens and round_number == rounds:
+                # Subtracted with the screens below
                 continue
 
             predicted_ms = task_crystalball_to_ms.submit(
@@ -645,6 +657,12 @@ def image_beam_cublets(
                 update_tracked_column=True,
                 chunk_size=1000,
             )
+            subtractions += 1
+
+        # The gains absorb flux the model lacks, so wait for the first cycle to end,
+        # which can be before its last round
+        if screen_options.antenna_screens and cycle == 1 and found_components:
+            round_ms, screens = subtract_with_screens()
             subtractions += 1
 
         if not found_components:
