@@ -134,6 +134,7 @@ def test_process_science_fields_dataflow(tmp_path, monkeypatch, cleanup_fails) -
         "verify_reference_catalogues": lambda reference_directory: True,
         "find_mss": lambda mss_parent_path, expected_ms_count: science_mss,
         "task_copy_and_preprocess_casda_askap_ms": fake("copy", returns=copy_casda),
+        "task_flag_ms_shadow": fake("shadow", returns=lambda ms, **_: ms),
         "task_describe_ms": fake(
             "describe", returns=lambda ms, attach_ms: FakeSummary(ms)
         ),

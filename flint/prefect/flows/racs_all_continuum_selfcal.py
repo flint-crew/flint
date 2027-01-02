@@ -59,6 +59,7 @@ from flint.prefect.common.imaging import (
     task_create_image_mask_model,
     task_dp3_selfcal_ms,
     task_flag_ms_aoflagger,
+    task_flag_ms_shadow,
     task_flag_sparse_channels,
     task_gaincal_applycal_ms,
     task_potato_peel,
@@ -497,6 +498,10 @@ def process_racs_all_continuum(
                     ms=preprocess_science_mss,
                     container=racs_all_options.flagger_container,
                 )
+            preprocess_science_mss = task_flag_ms_shadow.map(
+                ms=preprocess_science_mss,
+                casa_container=racs_all_options.casa_container,
+            )
 
             if racs_all_options.potato_container:
                 # The call into potato peel task has two potential update option keywords.

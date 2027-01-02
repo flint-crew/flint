@@ -21,6 +21,7 @@ def test_bandpass_cli():
     /some/test/argument
     --flagger-container /jack/sparrow/containers/aoflagger.sif
     --calibrate-container /jack/sparrow/containers/calibrate.sif
+    --casa-container /jack/sparrow/containers/casa.sif
     --cluster-config ./petrichor.yaml
     --split-path /another/made/up/path
     --flag-calibrate-rounds 4
@@ -42,6 +43,7 @@ def test_bandpass_cli():
     assert bandpass_options.calibrate_container == Path(
         "/jack/sparrow/containers/calibrate.sif"
     )
+    assert bandpass_options.casa_container == Path("/jack/sparrow/containers/casa.sif")
     assert bandpass_options.minuv == 600.0
     assert isinstance(bandpass_options.minuv, float)
     assert not bandpass_options.preflagger_mesh_ant_flags

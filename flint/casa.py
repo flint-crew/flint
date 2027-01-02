@@ -97,6 +97,19 @@ def gaincal(**kwargs) -> str:
     return gaincal_str
 
 
+@singularity_wrapper
+def flagdata(**kwargs) -> str:
+    """Generate the CASA flagdata command
+
+    Returns:
+        str: The command to execute
+    """
+    flagdata_str = args_to_casa_task_string(task="flagdata", **kwargs)
+    logger.info(f"{flagdata_str=}")
+
+    return flagdata_str
+
+
 def copy_with_mstranform(
     casa_container: Path, ms_path: Path, output_ms_path: Path | None = None
 ) -> Path:
